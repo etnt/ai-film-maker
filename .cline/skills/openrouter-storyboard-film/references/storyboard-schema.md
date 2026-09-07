@@ -32,6 +32,17 @@ runner: `templates/run_storyboard.py` (copy both into the project directory).
   of the project directory) so `command` strings run from the repo root.
 - `characters` holds the canonical identity descriptions; copy them verbatim
   into every image prompt.
+- `reference_images` (optional but recommended) maps anchor keys to canonical
+  identity/set images:
+  `"<key>": {"prompt_file", "output_file", "model", "aspect_ratio",
+  "input_images": [{"image": "<path>"}]}` — anchors are generated first
+  (before any shot image) and are themselves allowed to be derived
+  image-to-image from an approved still via `input_images`.
+- Per-shot `start_image.references` (optional): list of
+  `{"ref": "<anchor key>", "role": "Reference N defines <SUBJECT>: keep
+  ... exactly identical."}`. The runner resolves the anchor, attaches it as
+  an `input_references` entry, and appends the role sentences to the prompt.
+  Shots without recurring subjects omit `references`.
 
 ## Shot object
 
@@ -79,16 +90,22 @@ root in the standard layout). Override with `--base-dir DIR` for non-standard
 layouts. The old convention of deriving the base from the script's own
 location is gone — moving the script must not change path resolution.
 
+0. **Reference anchors**: before any shot, every entry in
+   `project.reference_images` is generated if missing (or `--force-images`),
+   including its own `input_images` when configured.
 1. **Start image**: if missing (or `--force-images`), POST the image prompt to
-   `https://openrouter.ai/api/v1/images` with `{model, prompt, aspect_ratio}`;
+   `https://openrouter.ai/api/v1/images` with `{model, prompt (+ binding
+   reference-role block), aspect_ratio}` plus `input_references` (base64
+   data URLs) when the shot declares `references`;
    decode `data[0].b64_json` to `output_file`.
 2. **Clip**: invoke `generate_video.py` (looked up in the base directory) with
    `-i <start_image> -f <prompt_file> -o <output_file> -m <model>
    --duration N --resolution R --aspect-ratio A` (+ `--no-audio` when
    `audio: false`).
 3. Flags: `--dry-run` (print, submit nothing), `--shots ID[,ID…]`,
-   `--images-only`, `--force-images`, `--base-dir`, `--api-key` (default
-   `$OPENROUTER_API_KEY`).
+   `--refs-only` (only generate reference anchors), `--images-only`
+   (anchors + start images, no clips), `--force-images`, `--base-dir`,
+   `--api-key` (default `$OPENROUTER_API_KEY`).
 
 Exit non-zero on the first failed shot (subprocess `check=True`) so failures
 surface immediately; re-roll individual shots afterwards.

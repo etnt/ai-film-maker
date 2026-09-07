@@ -112,18 +112,34 @@ def read_prompt_text(path: str) -> str:
     return text
 
 
+def sniff_image_mime(raw: bytes) -> str | None:
+    """Detect the real image MIME from magic bytes (extensions can lie —
+    e.g. seedream returns JPEG bytes even when the filename says .png)."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith(b"GIF87a") or raw.startswith(b"GIF89a"):
+        return "image/gif"
+    if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 def image_to_data_url(path: str) -> str:
     """Encode a local image file as a base64 'data:' URL for the API."""
     image_path = Path(path)
     if not image_path.is_file():
         die(f"Image file not found: '{path}'")
 
-    mime = mimetypes.guess_type(image_path.name)[0] or "application/octet-stream"
+    raw = image_path.read_bytes()
+    mime = sniff_image_mime(raw) \
+        or mimetypes.guess_type(image_path.name)[0] \
+        or "application/octet-stream"
     if mime not in ALLOWED_IMAGE_MIMES:
         print(f"WARNING: '{path}' looks like '{mime}' "
               f"(expected jpeg/png/webp/gif); sending it anyway.", file=sys.stderr)
 
-    raw = image_path.read_bytes()
     encoded = base64.b64encode(raw).decode("ascii")
     return f"data:{mime};base64,{encoded}"
 

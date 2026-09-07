@@ -56,8 +56,33 @@ Duration: [4 / 6 / 8] seconds.
 9. **Duration discipline**: model-native clip lengths only (verify live, Stage 4
    of the pipeline). Long stories live in multiple clips, not one bloated prompt.
 
-## Cross-shot consistency
+## Reference-image identity locking (default for character/set continuity)
+
+Text descriptions alone do not lock a face — two independent generations of
+the same description produce different people. Lock identity with pixels:
+
+1. **Reference anchors** (`project.reference_images` in the storyboard):
+   one canonical image per recurring character plus one per recurring set.
+   Generate them FIRST — ideally derived by image-to-image from an already
+   approved still (e.g. the film's establishing shot), so everything
+   lineages back to a frame you have actually seen. Anchor prompts are
+   character/set sheets that name the identity source: "Reference 1 defines
+   this character — keep facial features, wardrobe and props exactly
+   identical to the person shown in the reference."
+2. **Per-shot references** (`shot.start_image.references`): each entry is
+   `{"ref": "<anchor key>", "role": "Reference N defines <SUBJECT>: keep
+   <face/wardrobe/geometry> exactly identical."}` The runner attaches the
+   anchor images as `input_references` (free on seedream-class models) and
+   appends the role sentences as a binding block to the prompt.
+3. **Role discipline (U13)**: every reference gets an explicit role stating
+   what it defines and that identity must be kept; numbering in the role
+   text must match the payload order.
+4. Shots without recurring characters/sets (e.g. pure landscape inserts)
+   simply omit `references`.
+
+## Cross-image prompt consistency
 
 - Same character identity block everywhere (image prompts).
 - Same era anchor and style tail everywhere.
 - Recurring visual motif + sound anchor across shots make the edit feel authored.
+

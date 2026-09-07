@@ -9,6 +9,19 @@
     "characters": {
       "<char_a>": "<canonical physical description, copied verbatim into image prompts>",
       "<char_b>": "<...>"
+    },
+    "reference_images": {
+      "<character_a>": {
+        "prompt_file": "<project>/prompts/ref-<character_a>.txt",
+        "output_file": "<project>/images/ref-<character_a>.png",
+        "model": "bytedance-seed/seedream-5-0-lite",
+        "aspect_ratio": "3:4",
+        "input_images": [
+          {
+            "image": "<project>/images/<source-still>.png"
+          }
+        ]
+      }
     }
   },
   "defaults": {
@@ -28,7 +41,13 @@
         "prompt_file": "<project>/prompts/shot-01-image.txt",
         "output_file": "<project>/images/shot-01.png",
         "model": "bytedance-seed/seedream-5-0-lite",
-        "aspect_ratio": "16:9"
+        "aspect_ratio": "16:9",
+        "references": [
+          {
+            "ref": "<character_a>",
+            "role": "Reference 1 defines <CHARACTER_A> (canonical identity block): keep face, hair and wardrobe exactly identical."
+          }
+        ]
       },
       "video": {
         "prompt_file": "<project>/prompts/shot-01-video.txt",

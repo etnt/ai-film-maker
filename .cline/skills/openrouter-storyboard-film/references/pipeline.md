@@ -34,6 +34,10 @@ Per shot, two self-contained files following `prompt-standards.md`:
 - `shot-NN-video.txt` — video generation prompt (motion/audio only).
 Plus `style-guide.txt` — shared style + character bible (reference material;
 individual prompts must still be self-contained).
+Plus, when characters/sets recur, one **reference anchor prompt per anchor**
+(`ref-<key>.txt`): a character sheet or set sheet whose prompt names the
+identity source ("Reference 1 defines this character — keep … exactly
+identical"). See `prompt-standards.md` § Reference-image identity locking.
 
 ## Stage 3 — Assemble `storyboard.json`
 
@@ -64,16 +68,24 @@ polling). If the user only asked for estimates, stop here.
 
 ## Stage 6 — Generate
 
+**Review gate: never render clips before the stills are approved.** A wrong
+face caught at the image stage costs a $0.035 re-roll; caught after clip
+generation it costs $0.64 per clip (plus a re-render).
+
 ```bash
-python3 <project>/run_storyboard.py --dry-run     # always first: zero cost
-python3 <project>/run_storyboard.py               # images + clips
-python3 <project>/run_storyboard.py --shots shot-04      # re-roll one shot
-python3 <project>/run_storyboard.py --force-images --images-only
+python3 <project>/run_storyboard.py --dry-run      # always first: zero cost
+python3 <project>/run_storyboard.py --refs-only    # 1) reference anchors
+python3 <project>/run_storyboard.py --images-only  # 2) all start images
+# 3) HUMAN/VISION REVIEW of images/ against the anchors and each other;
+#    re-roll offenders with --shots/--force-images before proceeding
+python3 <project>/run_storyboard.py                # 4) clips
+python3 <project>/run_storyboard.py --shots shot-04 --force-images  # re-roll one still
 ```
 
-The runner generates any missing start image via `POST /api/v1/images`
-(base64 → file), then invokes `generate_video.py` per shot. Poll until done;
-each clip lands with a `.json` sidecar (job id, cost, usage).
+The runner generates reference anchors first, then each missing start image
+with its `input_references` identity locks, then invokes `generate_video.py`
+per shot. Poll until done; each clip lands with a `.json` sidecar (job id,
+cost, usage).
 
 ## Stage 7 — Assemble and reconcile
 

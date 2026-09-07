@@ -1,28 +1,26 @@
 #!/usr/bin/env python3
 """
-run_storyboard.py — Automate a storyboard defined in storyboard.json.
+run_storyboard.py — Automate a film storyboard defined in storyboard.json.
 
 For every shot it:
-  1. Ensures the start image exists; if missing, generates it via the
-     OpenRouter Image API (POST /api/v1/images) from the shot's image prompt.
-  2. Invokes generate_video.py (image-to-video) with the shot's video prompt
+  1. Ensures the reference anchor images exist (character/set sheets); if
+     missing, generates them via the OpenRouter Image API from their prompts.
+  2. Ensures the shot's start image exists; if missing, generates it with the
+     shot's image prompt plus any configured reference images (identity
+     locking) passed as input_references.
+  3. Invokes generate_video.py (image-to-video) with the shot's video prompt
      and parameters, producing the shot's clip.
 
 Authentication:
   Set the OPENROUTER_API_KEY environment variable, or pass --api-key.
 
 Examples:
-  # Preview every command and prompt file without spending anything
-  python3 The-Repairman/run_storyboard.py --dry-run
-
-  # Generate everything
-  python3 The-Repairman/run_storyboard.py
-
-  # Only (re)generate the start images
-  python3 The-Repairman/run_storyboard.py --images-only
-
-  # Render only two shots
-  python3 The-Repairman/run_storyboard.py --shots shot-04,shot-05
+  python3 run_storyboard.py --dry-run            # preview, zero cost
+  python3 run_storyboard.py --refs-only          # only reference anchors
+  python3 run_storyboard.py --images-only        # anchors + shot stills
+  python3 run_storyboard.py                      # anchors + stills + clips
+  python3 run_storyboard.py --shots shot-04,shot-05
+  python3 run_storyboard.py --force-images
 
 Requires only the Python standard library (no external packages).
 Paths in storyboard.json are relative to the base directory, which defaults
@@ -34,9 +32,11 @@ storyboard.json — the repository root in the standard layout). Override with
 import argparse
 import base64
 import json
+import mimetypes
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -59,42 +59,154 @@ def load_storyboard(path: Path) -> dict:
         die(f"cannot read storyboard {path}: {exc}")
 
 
-def generate_start_image(shot: dict, api_key: str, base: Path, force: bool) -> Path:
-    """Generate the shot's start image via the OpenRouter Image API."""
+def sniff_image_mime(raw: bytes) -> str | None:
+    """Detect the real image MIME from magic bytes (extensions can lie —
+    e.g. seedream returns JPEG bytes even when the filename says .png)."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith(b"GIF87a") or raw.startswith(b"GIF89a"):
+        return "image/gif"
+    if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def load_image_data_url(path: Path) -> str:
+    """Encode a local image file as a base64 data URL."""
+    raw = path.read_bytes()
+    mime = sniff_image_mime(raw) \
+        or mimetypes.guess_type(str(path))[0] \
+        or "image/png"
+    return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+
+
+def resolve_references(specs: list, reference_images: dict, base: Path,
+                       append_roles: bool) -> tuple[list, str]:
+    """Resolve a shot/anchor reference spec list into API input_references.
+
+    Each spec is either {"ref": "<key>", "role": "..."} (key into the
+    project's reference_images map) or {"image": "<path>", "role": "..."}.
+    Role sentences are collected into a binding block appended to the prompt.
+    """
+    refs, roles = [], []
+    for spec in specs:
+        if "ref" in spec:
+            entry = reference_images.get(spec["ref"])
+            if entry is None:
+                die(f"unknown reference key: {spec['ref']}")
+            path = base / entry["output_file"]
+        else:
+            path = base / spec["image"]
+        if not path.exists():
+            die(f"reference image missing (generate it first): {path}")
+        refs.append({"type": "image_url",
+                     "image_url": {"url": load_image_data_url(path)}})
+        if append_roles and spec.get("role"):
+            roles.append(spec["role"])
+    role_block = ""
+    if roles:
+        role_block = ("\n\nREFERENCE IMAGE ROLES (binding):\n"
+                      + "\n".join(f"- {role}" for role in roles))
+    return refs, role_block
+
+
+def post_image(payload: dict, api_key: str, out_path: Path, label: str,
+               attempts: int = 3) -> Path:
+    """POST one image-generation request and save data[0] to out_path.
+
+    Retries transient failures (HTTP 5xx, 429, network errors) with
+    exponential backoff — failed generations are not billed, so a retry
+    never double-charges. Non-transient HTTP errors (other 4xx) raise.
+    """
+    last_error: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        if attempt > 1:
+            wait = min(10 * 2 ** (attempt - 2), 60)
+            log(f"{label}: retrying in {wait}s "
+                f"(attempt {attempt}/{attempts} after: {last_error})")
+            time.sleep(wait)
+        else:
+            log(f"generating image: {label} ({payload['model']}) ...")
+        request = urllib.request.Request(
+            IMAGES_API_URL,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=600) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            last_error = exc
+            if exc.code < 500 and exc.code != 429:
+                die(f"{label}: non-transient HTTP error: {exc}")
+            continue
+        except urllib.error.URLError as exc:
+            last_error = exc
+            continue
+
+        images = result.get("data") or []
+        if not images or not images[0].get("b64_json"):
+            die(f"no image data in response for {label}")
+
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(base64.b64decode(images[0]["b64_json"]))
+        log(f"image saved: {out_path}")
+        return out_path
+
+    die(f"{label}: failed after {attempts} attempts: {last_error}")
+
+
+def generate_reference_anchors(storyboard: dict, api_key: str, base: Path,
+                               force: bool) -> None:
+    """Generate the project's canonical reference anchor images if missing."""
+    refs_cfg = storyboard.get("project", {}).get("reference_images", {})
+    for key, entry in refs_cfg.items():
+        out_path = base / entry["output_file"]
+        if out_path.exists() and not force:
+            log(f"[ref:{key}] anchor exists: {out_path}")
+            continue
+        prompt = (base / entry["prompt_file"]).read_text(encoding="utf-8")
+        payload = {
+            "model": entry.get("model", "bytedance-seed/seedream-5-0-lite"),
+            "prompt": prompt,
+            "aspect_ratio": entry.get("aspect_ratio", "16:9"),
+        }
+        refs, _ = resolve_references(entry.get("input_images", []),
+                                     refs_cfg, base, append_roles=False)
+        if refs:
+            payload["input_references"] = refs
+        post_image(payload, api_key, out_path, f"ref:{key}")
+
+
+def generate_start_image(shot: dict, api_key: str, base: Path,
+                         reference_images: dict, force: bool) -> Path:
+    """Generate the shot's start image, with identity-locking references."""
     image_cfg = shot["start_image"]
     out_path = base / image_cfg["output_file"]
     if out_path.exists() and not force:
         log(f"[{shot['id']}] start image exists: {out_path}")
         return out_path
 
-    prompt_file = base / image_cfg["prompt_file"]
-    prompt = prompt_file.read_text(encoding="utf-8")
+    prompt = (base / image_cfg["prompt_file"]).read_text(encoding="utf-8")
+    refs, role_block = resolve_references(
+        image_cfg.get("references", []), reference_images, base,
+        append_roles=True)
+
     payload = {
-        "model": image_cfg.get("model", "openai/gpt-image-2"),
-        "prompt": prompt,
+        "model": image_cfg.get("model", "bytedance-seed/seedream-5-0-lite"),
+        "prompt": prompt + role_block,
         "aspect_ratio": image_cfg.get("aspect_ratio", "16:9"),
     }
+    if refs:
+        payload["input_references"] = refs
 
-    log(f"[{shot['id']}] generating start image ({payload['model']}) ...")
-    request = urllib.request.Request(
-        IMAGES_API_URL,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=600) as response:
-        result = json.loads(response.read().decode("utf-8"))
-
-    images = result.get("data") or []
-    if not images or not images[0].get("b64_json"):
-        die(f"[{shot['id']}] no image data in response")
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(base64.b64decode(images[0]["b64_json"]))
-    log(f"[{shot['id']}] start image saved: {out_path}")
+    post_image(payload, api_key, out_path, f"{shot['id']} start image")
     return out_path
 
 
@@ -106,9 +218,9 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool) ->
         "-i", str(base / video_cfg["start_image"]),
         "-f", str(base / video_cfg["prompt_file"]),
         "-o", str(base / video_cfg["output_file"]),
-        "-m", video_cfg.get("model", "minimax/hailuo-3-max"),
-        "--duration", str(video_cfg.get("duration", 10)),
-        "--resolution", video_cfg.get("resolution", "768p"),
+        "-m", video_cfg.get("model", "google/veo-3.1-lite"),
+        "--duration", str(video_cfg.get("duration", 8)),
+        "--resolution", video_cfg.get("resolution", "1080p"),
         "--aspect-ratio", video_cfg.get("aspect_ratio", "16:9"),
     ]
     if not video_cfg.get("audio", True):
@@ -127,7 +239,8 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool) ->
 def main(argv: list[str] | None = None) -> None:
     script_dir = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(
-        description="Generate all shots of a storyboard (start images + clips).")
+        description="Generate all shots of a storyboard (references, start "
+                    "images, clips).")
     parser.add_argument("--storyboard", metavar="FILE",
                         default=str(script_dir / "storyboard.json"),
                         help="storyboard JSON (default: next to this script)")
@@ -137,10 +250,12 @@ def main(argv: list[str] | None = None) -> None:
                              "file, i.e. the repo root in the standard layout)")
     parser.add_argument("--shots", metavar="ID[,ID...]",
                         help="only process the given shot ids")
+    parser.add_argument("--refs-only", action="store_true",
+                        help="generate only the reference anchor images")
     parser.add_argument("--images-only", action="store_true",
-                        help="generate start images, do not render clips")
+                        help="generate anchors + start images, do not render clips")
     parser.add_argument("--force-images", action="store_true",
-                        help="regenerate start images even if they already exist")
+                        help="regenerate anchors and start images even if they exist")
     parser.add_argument("--api-key", metavar="KEY",
                         help="OpenRouter API key (default: $OPENROUTER_API_KEY)")
     parser.add_argument("--dry-run", action="store_true",
@@ -159,17 +274,30 @@ def main(argv: list[str] | None = None) -> None:
         die(f"base directory does not exist: {base}")
 
     storyboard = load_storyboard(storyboard_path)
+    reference_images = storyboard.get("project", {}).get("reference_images", {})
     selected = set(args.shots.split(",")) if args.shots else None
+
+    if args.dry_run:
+        for key, entry in reference_images.items():
+            log(f"[ref:{key}] prompt: {base / entry['prompt_file']} -> "
+                f"{base / entry['output_file']}")
+    else:
+        generate_reference_anchors(storyboard, api_key, base,
+                                   force=args.force_images)
+    if args.refs_only:
+        return
 
     for shot in storyboard["shots"]:
         if selected and shot["id"] not in selected:
             continue
         if args.dry_run:
-            log(f"[{shot['id']}] {shot['title']}")
+            n_refs = len(shot["start_image"].get("references", []))
+            log(f"[{shot['id']}] {shot['title']} (references: {n_refs})")
             log(f"  image prompt: {base / shot['start_image']['prompt_file']}")
             log(f"  video prompt: {base / shot['video']['prompt_file']}")
         else:
-            generate_start_image(shot, api_key, base, force=args.force_images)
+            generate_start_image(shot, api_key, base, reference_images,
+                                 force=args.force_images)
         if not args.images_only:
             render_clip(shot, base, ["--dry-run"] if args.dry_run else [], args.dry_run)
 
