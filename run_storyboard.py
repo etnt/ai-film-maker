@@ -21,6 +21,8 @@ Examples:
   python3 run_storyboard.py                      # anchors + stills + clips
   python3 run_storyboard.py --shots shot-04,shot-05
   python3 run_storyboard.py --force-images
+  python3 run_storyboard.py --video-model bytedance/seedance-2.0
+  python3 run_storyboard.py --image-model bytedance-seed/seedream-5.0
 
 Requires only the Python standard library (no external packages).
 Paths in storyboard.json are relative to the base directory, which defaults
@@ -163,8 +165,12 @@ def post_image(payload: dict, api_key: str, out_path: Path, label: str,
 
 
 def generate_reference_anchors(storyboard: dict, api_key: str, base: Path,
-                               force: bool) -> None:
-    """Generate the project's canonical reference anchor images if missing."""
+                               force: bool,
+                               image_model: str | None = None) -> None:
+    """Generate the project's canonical reference anchor images if missing.
+
+    `image_model` (optional) overrides each entry's 'model' from the JSON.
+    """
     refs_cfg = storyboard.get("project", {}).get("reference_images", {})
     for key, entry in refs_cfg.items():
         out_path = base / entry["output_file"]
@@ -173,7 +179,8 @@ def generate_reference_anchors(storyboard: dict, api_key: str, base: Path,
             continue
         prompt = (base / entry["prompt_file"]).read_text(encoding="utf-8")
         payload = {
-            "model": entry.get("model", "bytedance-seed/seedream-5-0-lite"),
+            "model": image_model or entry.get("model",
+                                              "bytedance-seed/seedream-5-0-lite"),
             "prompt": prompt,
             "aspect_ratio": entry.get("aspect_ratio", "16:9"),
         }
@@ -185,8 +192,12 @@ def generate_reference_anchors(storyboard: dict, api_key: str, base: Path,
 
 
 def generate_start_image(shot: dict, api_key: str, base: Path,
-                         reference_images: dict, force: bool) -> Path:
-    """Generate the shot's start image, with identity-locking references."""
+                         reference_images: dict, force: bool,
+                         image_model: str | None = None) -> Path:
+    """Generate the shot's start image, with identity-locking references.
+
+    `image_model` (optional) overrides the shot's image 'model' from the JSON.
+    """
     image_cfg = shot["start_image"]
     out_path = base / image_cfg["output_file"]
     if out_path.exists() and not force:
@@ -199,7 +210,8 @@ def generate_start_image(shot: dict, api_key: str, base: Path,
         append_roles=True)
 
     payload = {
-        "model": image_cfg.get("model", "bytedance-seed/seedream-5-0-lite"),
+        "model": image_model or image_cfg.get("model",
+                                              "bytedance-seed/seedream-5-0-lite"),
         "prompt": prompt + role_block,
         "aspect_ratio": image_cfg.get("aspect_ratio", "16:9"),
     }
@@ -210,15 +222,19 @@ def generate_start_image(shot: dict, api_key: str, base: Path,
     return out_path
 
 
-def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool) -> None:
-    """Invoke generate_video.py for one shot."""
+def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
+                video_model: str | None = None) -> bool:
+    """Invoke generate_video.py for one shot. Returns True on success.
+
+    `video_model` (optional) overrides the shot's video 'model' from the JSON.
+    """
     video_cfg = shot["video"]
     command = [
         sys.executable, str(base / "generate_video.py"),
         "-i", str(base / video_cfg["start_image"]),
         "-f", str(base / video_cfg["prompt_file"]),
         "-o", str(base / video_cfg["output_file"]),
-        "-m", video_cfg.get("model", "google/veo-3.1-lite"),
+        "-m", video_model or video_cfg.get("model", "bytedance/seedance-2.0"),
         "--duration", str(video_cfg.get("duration", 8)),
         "--resolution", video_cfg.get("resolution", "1080p"),
         "--aspect-ratio", video_cfg.get("aspect_ratio", "16:9"),
@@ -232,8 +248,21 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool) ->
         (base / video_cfg["output_file"]).parent.mkdir(parents=True, exist_ok=True)
     if dry_run:
         print(" ".join(command))
-        return
-    subprocess.run(command, check=True)
+        return True
+    try:
+        subprocess.run(command, check=True)
+    except subprocess.CalledProcessError as exc:
+        log(f"[{shot['id']}] ERROR: clip rendering failed with exit code "
+            f"{exc.returncode}; the actual cause is printed above by "
+            f"generate_video.py.")
+        log(f"[{shot['id']}] command was: {' '.join(command)}")
+        log(f"[{shot['id']}] the clip was not generated — fix the cause above "
+            f"and re-run this shot.")
+        return False
+    except FileNotFoundError as exc:
+        log(f"[{shot['id']}] ERROR: cannot execute generate_video.py: {exc}")
+        return False
+    return True
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -258,8 +287,19 @@ def main(argv: list[str] | None = None) -> None:
                         help="regenerate anchors and start images even if they exist")
     parser.add_argument("--api-key", metavar="KEY",
                         help="OpenRouter API key (default: $OPENROUTER_API_KEY)")
+    parser.add_argument("--image-model", metavar="SLUG",
+                        help="override the image model used for reference "
+                             "anchors and start images (default: each entry's "
+                             "'model' from storyboard.json)")
+    parser.add_argument("--video-model", metavar="SLUG",
+                        help="override the video model used for clips "
+                             "(default: each shot's video 'model' from "
+                             "storyboard.json)")
     parser.add_argument("--dry-run", action="store_true",
                         help="print what would be generated, submit nothing")
+    parser.add_argument("--fail-fast", action="store_true",
+                        help="stop processing further shots after the first "
+                             "failure (default: keep going and summarise)")
     args = parser.parse_args(argv)
 
     api_key = args.api_key or os.environ.get("OPENROUTER_API_KEY")
@@ -277,16 +317,23 @@ def main(argv: list[str] | None = None) -> None:
     reference_images = storyboard.get("project", {}).get("reference_images", {})
     selected = set(args.shots.split(",")) if args.shots else None
 
+    if args.image_model:
+        log(f"Image model override: {args.image_model}")
+    if args.video_model:
+        log(f"Video model override: {args.video_model}")
+
     if args.dry_run:
         for key, entry in reference_images.items():
             log(f"[ref:{key}] prompt: {base / entry['prompt_file']} -> "
                 f"{base / entry['output_file']}")
     else:
         generate_reference_anchors(storyboard, api_key, base,
-                                   force=args.force_images)
+                                   force=args.force_images,
+                                   image_model=args.image_model)
     if args.refs_only:
         return
 
+    failed_shots: list[str] = []
     for shot in storyboard["shots"]:
         if selected and shot["id"] not in selected:
             continue
@@ -297,13 +344,36 @@ def main(argv: list[str] | None = None) -> None:
             log(f"  video prompt: {base / shot['video']['prompt_file']}")
         else:
             generate_start_image(shot, api_key, base, reference_images,
-                                 force=args.force_images)
+                                 force=args.force_images,
+                                 image_model=args.image_model)
         if not args.images_only:
-            render_clip(shot, base, ["--dry-run"] if args.dry_run else [], args.dry_run)
+            if not render_clip(shot, base,
+                               ["--dry-run"] if args.dry_run else [],
+                               args.dry_run,
+                               video_model=args.video_model):
+                failed_shots.append(shot["id"])
+                if args.fail_fast:
+                    die(f"stopping after first failure (--fail-fast); failed "
+                        f"shot: {failed_shots[0]}")
+
+    if args.images_only:
+        print("Images-only run: clips were NOT rendered. Run again without "
+              "--images-only to render the video clips.", file=sys.stderr)
 
     if args.dry_run:
         print("\nDry run: nothing was submitted.", file=sys.stderr)
+    elif failed_shots:
+        print(f"\n{len(failed_shots)} shot(s) failed: "
+              f"{', '.join(failed_shots)}", file=sys.stderr)
+        print("Other shots were still processed. Re-run with the same "
+              "--shots list to retry only the failed ones (existing clips "
+              "are kept).", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nInterrupted by user.", file=sys.stderr)
+        sys.exit(130)

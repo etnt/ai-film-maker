@@ -75,9 +75,44 @@ def log(message: str) -> None:
     print(message, flush=True)
 
 
+# Transient HTTP statuses worth retrying (GETs only; the billable POST submit
+# is never auto-retried to avoid creating duplicate jobs).
+TRANSIENT_HTTP_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
+
+HTTP_ERROR_HINTS = {
+    400: "the request was rejected as malformed (check duration/resolution/"
+         "aspect-ratio values against what this model supports)",
+    401: "authentication failed — check OPENROUTER_API_KEY / --api-key",
+    402: "insufficient credits on the OpenRouter account "
+         "(https://openrouter.ai/credits)",
+    403: "access denied — the key may lack permission, or the model requires "
+         "verification on the OpenRouter account",
+    404: "not found — wrong URL, or a job id that does not exist",
+    408: "request timeout — transient, worth retrying",
+    409: "conflict — transient, worth retrying",
+    425: "too early — the resource is not ready yet, retry",
+    429: "rate limited — wait a bit and retry, or slow down the polling "
+         "interval (--poll-interval)",
+    500: "OpenRouter/server error — usually transient, worth retrying",
+    502: "bad gateway — usually transient, worth retrying",
+    503: "service unavailable — the provider may be overloaded or down",
+    504: "gateway timeout — usually transient, worth retrying",
+}
+
+
 def http_request_json(url: str, api_key: str | None, payload: dict | None = None,
-                      timeout: int = 120) -> dict:
-    """Send a GET (payload=None) or POST (payload=dict) and return parsed JSON."""
+                      timeout: int = 120, attempts: int | None = None,
+                      context: str | None = None) -> dict:
+    """Send a GET (payload=None) or POST (payload=dict) and return parsed JSON.
+
+    Transient failures (connection resets, timeouts, HTTP 408/429/5xx) are
+    retried with exponential backoff. GET requests default to 4 attempts;
+    POST requests default to 1 attempt (never auto-retried, because the
+    server may have accepted a timed-out submit and a retry could create a
+    duplicate, double-billed job). Persistent errors die() with a message
+    that includes the HTTP status, the server's error text and a human
+    hint. `context` (optional) is appended to explain what was in flight.
+    """
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -85,19 +120,45 @@ def http_request_json(url: str, api_key: str | None, payload: dict | None = None
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     request = urllib.request.Request(url, data=data, headers=headers,
                                      method="POST" if data is not None else "GET")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace").strip()
+    if attempts is None:
+        attempts = 1 if data is not None else 4
+
+    last_reason = "unknown error"
+    for attempt in range(1, attempts + 1):
+        if attempt > 1:
+            wait = min(5 * 2 ** (attempt - 2), 60)
+            log(f"  request failed ({last_reason}); retrying in {wait}s "
+                f"(attempt {attempt}/{attempts}) ...")
+            time.sleep(wait)
         try:
-            detail = json.loads(body)
-            message = detail.get("error", {}).get("message") or json.dumps(detail)
-        except (ValueError, AttributeError):
-            message = body or exc.reason
-        die(f"HTTP {exc.code} from {url}\n{message}")
-    except urllib.error.URLError as exc:
-        die(f"Network error talking to {url}: {exc.reason}")
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace").strip()
+            try:
+                detail = json.loads(body)
+                message = detail.get("error", {}).get("message") or json.dumps(detail)
+            except (ValueError, AttributeError):
+                message = body or exc.reason
+            hint = HTTP_ERROR_HINTS.get(exc.code, "unexpected HTTP status")
+            if exc.code in TRANSIENT_HTTP_CODES and attempt < attempts:
+                last_reason = f"HTTP {exc.code}: {message[:120]}"
+                continue
+            where = f"\n  context: {context}" if context else ""
+            die(f"HTTP {exc.code} from {url}\n"
+                f"  server said: {message}\n"
+                f"  likely cause: {hint}{where}")
+        except (urllib.error.URLError, TimeoutError, ConnectionError,
+                OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            last_reason = str(reason)
+            if attempt < attempts:
+                continue
+            where = f"\n  context: {context}" if context else ""
+            die(f"Network error talking to {url}: {reason}\n"
+                f"  check your internet connection / proxy / VPN and try "
+                f"again{where}")
+    raise AssertionError("unreachable: retry loop always returns or dies")
 
 
 def read_prompt_text(path: str) -> str:
@@ -244,7 +305,11 @@ def default_output_path(args: argparse.Namespace) -> Path:
 def submit_job(payload: dict, api_key: str) -> dict:
     log(f"Submitting video generation job to {BASE_URL}/videos "
         f"(model: {payload['model']}) ...")
-    result = http_request_json(f"{BASE_URL}/videos", api_key, payload=payload)
+    result = http_request_json(
+        f"{BASE_URL}/videos", api_key, payload=payload,
+        context="if this submission failed mid-flight, the job may or may not "
+                "have been created — check https://openrouter.ai/activity "
+                "before retrying, to avoid double-billing")
 
     job_id = result.get("id")
     if not job_id:
@@ -263,7 +328,11 @@ def wait_for_completion(submit_result: dict, api_key: str,
 
     while True:
         elapsed = time.monotonic() - started
-        status = http_request_json(polling_url, api_key)
+        status = http_request_json(
+            polling_url, api_key, attempts=6,
+            context=f"job {job_id} is still running server-side; resume later "
+                    f"without resubmitting: python3 generate_video.py "
+                    f"--job-id {job_id} -o <output.mp4>")
         current = status.get("status", "unknown")
 
         if current != last_status:
@@ -278,46 +347,63 @@ def wait_for_completion(submit_result: dict, api_key: str,
 
         if current == "failed":
             error = status.get("error") or "unknown error"
-            die(f"Generation failed: {error}")
+            die(f"Generation failed for job {job_id}: {error}\n"
+                f"  full job status: {json.dumps(status, indent=2)}")
 
         if elapsed > timeout:
             die(f"Timed out after {timeout}s waiting for job {job_id} "
-                f"(last status: {current}). You can re-check later at: {polling_url}")
+                f"(last status: {current}). Resume later without "
+                f"resubmitting: python3 generate_video.py "
+                f"--job-id {job_id} -o <output.mp4>")
 
         time.sleep(poll_interval)
 
 
-def download_video(url: str, output_path: Path, api_key: str | None) -> None:
+def download_video(url: str, output_path: Path, api_key: str | None,
+                   job_id: str | None = None) -> None:
     """Stream the finished clip to disk (try with auth, then without)."""
     log(f"Downloading video to '{output_path}' ...")
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    attempts = [("with auth", api_key), ("without auth", None)] if api_key \
+    strategies = [("with auth", api_key), ("without auth", None)] if api_key \
         else [("without auth", None)]
 
     last_error = None
-    for label, key in attempts:
+    for label, key in strategies:
         headers = {"Authorization": f"Bearer {key}"} if key else {}
-        request = urllib.request.Request(url, headers=headers, method="GET")
-        try:
-            with urllib.request.urlopen(request, timeout=600) as response, \
-                    open(output_path, "wb") as out:
-                total = 0
-                while True:
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-                    total += len(chunk)
-            log(f"Downloaded {total / (1024 * 1024):.2f} MiB ({label}).")
-            return
-        except urllib.error.HTTPError as exc:
-            last_error = f"HTTP {exc.code} {exc.reason} ({label})"
-            continue  # retry with the next strategy
-        except urllib.error.URLError as exc:
-            die(f"Network error while downloading: {exc.reason}")
+        for attempt in range(1, 4):
+            if attempt > 1:
+                wait = min(5 * 2 ** (attempt - 2), 20)
+                log(f"  download failed ({last_error}); retrying in {wait}s "
+                    f"(attempt {attempt}/3, {label}) ...")
+                time.sleep(wait)
+            request = urllib.request.Request(url, headers=headers, method="GET")
+            try:
+                with urllib.request.urlopen(request, timeout=600) as response, \
+                        open(output_path, "wb") as out:
+                    total = 0
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        total += len(chunk)
+                log(f"Downloaded {total / (1024 * 1024):.2f} MiB ({label}).")
+                return
+            except urllib.error.HTTPError as exc:
+                last_error = f"HTTP {exc.code} {exc.reason} ({label})"
+                break  # this strategy was rejected — try the next one
+            except (urllib.error.URLError, TimeoutError, ConnectionError,
+                    OSError) as exc:
+                reason = getattr(exc, "reason", exc)
+                last_error = str(reason)
+                continue  # transient network problem — retry this strategy
 
-    die(f"Failed to download video from {url}: {last_error}")
+    resume = (f"\n  the finished clip is still available on the server — "
+              f"re-download it without regenerating: "
+              f"python3 generate_video.py --job-id {job_id} -o {output_path}"
+              if job_id else "")
+    die(f"Failed to download video from {url}: {last_error}{resume}")
 
 
 # --------------------------------------------------------------------------- #
@@ -345,7 +431,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
-    prompt_group = parser.add_mutually_exclusive_group(required=True)
+    prompt_group = parser.add_mutually_exclusive_group(required=False)
     prompt_group.add_argument("-f", "--prompt-file", metavar="FILE",
                               help="file containing the context/prompt text")
     prompt_group.add_argument("-p", "--prompt", metavar="TEXT",
@@ -389,6 +475,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                      help="output index if the model returns multiple clips (default: 0)")
     job.add_argument("--api-key", metavar="KEY",
                      help="OpenRouter API key (default: $OPENROUTER_API_KEY)")
+    job.add_argument("--job-id", metavar="ID",
+                     help="resume an already-submitted job instead of creating "
+                          "a new one: polls it and downloads the finished clip "
+                          "(requires -o/--output)")
     job.add_argument("--dry-run", action="store_true",
                      help="build and print the request payload, then exit "
                           "without submitting or charging anything")
@@ -413,14 +503,32 @@ def main(argv: list[str] | None = None) -> None:
         die("No API key found. Set the OPENROUTER_API_KEY environment variable "
             "or pass --api-key.")
 
-    payload = build_payload(args)
+    if args.job_id:
+        # Resume mode: an earlier run already submitted (and paid for) this
+        # job; just poll it again and download the result.
+        if args.dry_run:
+            die("--dry-run makes no sense together with --job-id.")
+        if not args.output:
+            die("--output is required when resuming with --job-id "
+                "(where should the finished clip be saved?).")
+        submit_result = {"id": args.job_id,
+                         "polling_url": f"{BASE_URL}/videos/{args.job_id}"}
+        payload: dict = {}
+        log(f"Resuming existing job {args.job_id} "
+            f"(no new job will be submitted).")
+    else:
+        if args.prompt is None and args.prompt_file is None:
+            die("No prompt given. Provide --prompt or --prompt-file, or pass "
+                "--job-id to resume an already-submitted job.")
+        payload = build_payload(args)
 
-    if args.dry_run:
-        print(_redact_data_urls(payload))
-        print("\nDry run: nothing was submitted.", file=sys.stderr)
-        return
+        if args.dry_run:
+            print(_redact_data_urls(payload))
+            print("\nDry run: nothing was submitted.", file=sys.stderr)
+            return
 
-    submit_result = submit_job(payload, api_key)
+        submit_result = submit_job(payload, api_key)
+
     completed = wait_for_completion(submit_result, api_key,
                                     args.poll_interval, args.timeout)
 
@@ -436,12 +544,12 @@ def main(argv: list[str] | None = None) -> None:
     if output_path.suffix == "":
         output_path = output_path.with_suffix(".mp4")
 
-    download_video(url, output_path, api_key)
+    download_video(url, output_path, api_key, job_id=submit_result["id"])
 
     # Save a small metadata file next to the video for reference.
     meta = {
         "job_id": submit_result.get("id"),
-        "model": payload.get("model"),
+        "model": payload.get("model") or completed.get("model"),
         "prompt": payload.get("prompt"),
         "request_parameters": {k: v for k, v in payload.items()
                                if k not in ("prompt", "model", "frame_images")},
@@ -473,4 +581,8 @@ def _redact_data_urls(payload: dict) -> str:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nInterrupted by user.", file=sys.stderr)
+        sys.exit(130)
