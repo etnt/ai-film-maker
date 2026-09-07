@@ -1,8 +1,11 @@
-# Hailuo Video Generator
+# OpenRouter Video Generator
 
-A Python script that generates video clips with **MiniMax Hailuo 3** (`minimax/hailuo-3-max`) via the [OpenRouter video-generation API](https://openrouter.ai/docs/guides/overview/multimodal/video-generation). It submits an async generation job (text-to-video or image-to-video with a start image), polls until finished, and downloads the resulting `.mp4`.
+Two Python scripts that generate video clips via the [OpenRouter video-generation API](https://openrouter.ai/docs/guides/overview/multimodal/video-generation). They are **model-agnostic** — pass any OpenRouter video model slug with `-m` (e.g. `minimax/hailuo-3-max`, `bytedance/seedance-2.0`).
 
-Uses **only the Python standard library** — no packages to install (Python 3.10+).
+- **`generate_video.py`** — generates a single clip: submits an async generation job (text-to-video or image-to-video with a start image), polls until finished, and downloads the resulting `.mp4`.
+- **`run_storyboard.py`** — batch-drives whole film storyboards defined in a `storyboard.json` file: generates reference/identity-locking images and per-shot start images via the OpenRouter Image API, then renders every shot's clip by invoking `generate_video.py`. See `The-Repairman/storyboard.json` for a working example.
+
+Both use **only the Python standard library** — no packages to install (Python 3.10+).
 
 ## Setup
 
@@ -10,7 +13,7 @@ Uses **only the Python standard library** — no packages to install (Python 3.1
 export OPENROUTER_API_KEY=sk-or-v1-...   # https://openrouter.ai/settings/keys
 ```
 
-## Usage
+## Single clip: `generate_video.py`
 
 ```bash
 # Image-to-video: start image + context text file
@@ -26,7 +29,7 @@ python3 generate_video.py -i photo.jpg -f scene.txt --dry-run
 
 At least one of `-f` (context text file) or `-p` (inline prompt) is required. The script prints job status while polling, then saves the video plus a sidecar `.json` with job metadata (job id, cost, parameters).
 
-## Options
+### Options
 
 | Option | Description |
 |---|---|
@@ -41,16 +44,79 @@ At least one of `-f` (context text file) or `-p` (inline prompt) is required. Th
 | `--aspect-ratio RATIO` | e.g. `16:9`, `9:16`, `1:1` |
 | `--seed N` | Best-effort deterministic generation |
 | `--no-audio` | Disable audio generation |
+| `--provider-options JSON` | Provider-specific passthrough options as JSON |
 | `--truncate N` | Truncate prompt text to N characters |
 | `--poll-interval SEC` | Seconds between status polls (default: 15) |
 | `--timeout SEC` | Max wait for completion (default: 900) |
+| `--index N` | Output index if the model returns multiple clips (default: 0) |
 | `--api-key KEY` | API key (default: `$OPENROUTER_API_KEY`) |
+| `--job-id ID` | Resume an already-submitted job instead of creating a new one (requires `-o`) |
 | `--dry-run` | Print payload and exit without submitting |
 | `-q, --quiet` | Suppress progress output |
 
-## Model notes (minimax/hailuo-3-max)
+### Resuming an existing job
+
+Jobs are billed when submitted, so a crashed or interrupted run does not have to be re-paid. Every failure that happens after submission (poll network error, timeout, failed download) prints the exact resume command:
+
+```bash
+python3 generate_video.py --job-id <JOB_ID> -o The-Repairman/clips/shot-01.mp4
+```
+
+This re-attaches to the existing job, polls it, and downloads the finished clip — no new job is submitted. The job id is also stored in the sidecar `.json` next to each generated clip.
+
+## Storyboard pipeline: `run_storyboard.py`
+
+For every shot in the storyboard it:
+
+1. Ensures the reference anchor images exist (character/set sheets); if missing, generates them via the OpenRouter Image API from their prompts.
+2. Ensures the shot's start image exists; if missing, generates it with the shot's image prompt plus any configured reference images (identity locking) passed as `input_references`.
+3. Renders the shot's clip by invoking `generate_video.py` with the shot's video prompt and parameters.
+
+Existing images and clips are kept — re-running only fills in what's missing.
+
+```bash
+python3 run_storyboard.py --dry-run                     # preview, zero cost
+python3 run_storyboard.py --refs-only                   # only reference anchors
+python3 run_storyboard.py --images-only                 # anchors + start stills, no clips
+python3 run_storyboard.py                               # anchors + stills + clips
+python3 run_storyboard.py --shots shot-04,shot-05       # only these shots
+python3 run_storyboard.py --force-images                # regenerate existing images
+python3 run_storyboard.py --video-model bytedance/seedance-2.0 --shots shot-01
+```
+
+Paths in `storyboard.json` are relative to the base directory, which defaults to the parent of the storyboard's project directory (the repository root in the standard layout). Override with `--base-dir`.
+
+### Options
+
+| Option | Description |
+|---|---|
+| `--storyboard FILE` | Storyboard JSON (default: `storyboard.json` next to the script) |
+| `--base-dir DIR` | Base directory for storyboard-relative paths |
+| `--shots ID[,ID...]` | Only process the given shot ids |
+| `--refs-only` | Generate only the reference anchor images |
+| `--images-only` | Generate anchors + start images; never render clips |
+| `--force-images` | Regenerate anchors and start images even if they exist |
+| `--image-model SLUG` | Override the image model for anchors and start images |
+| `--video-model SLUG` | Override the video model used for clips |
+| `--api-key KEY` | API key (default: `$OPENROUTER_API_KEY`) |
+| `--dry-run` | Print what would be generated, submit nothing |
+| `--fail-fast` | Stop after the first failed shot (default: keep going and summarise) |
+
+### Failure handling
+
+A failed shot does not abort the run: the remaining shots are still processed, and at the end a summary lists what failed (exit code 1). Re-run with the same `--shots` list to retry only the failed ones — existing clips are kept. Use `--fail-fast` to stop at the first failure instead.
+
+## Error handling & retries
+
+- Transient failures (connection resets, timeouts, HTTP 408/409/425/429/5xx) are retried automatically with exponential backoff — status polls and downloads aggressively, submissions never (a timed-out submit may have been accepted; retrying could create a duplicate, double-billed job).
+- HTTP errors are reported with the status code, the server's error text, and a plain-language hint (e.g. 401 → check API key, 402 → insufficient credits, 429 → rate limited, 5xx → provider outage).
+- Jobs that fail server-side print the full status JSON; anything that fails after submission tells you how to resume with `--job-id` instead of re-submitting.
+
+## Model notes (minimax/hailuo-3-max, the default)
 
 - Resolutions: **480p** ($0.05/s) and **768p** ($0.08/s)
 - Durations: **5–15 s** · Aspect ratios: **21:9, 16:9, 4:3, 1:1, 3:4, 9:16**
 - Image input: first frame and/or last frame (image-to-video)
 - Values outside these ranges are warned about, but still sent
+
+Other models (e.g. `bytedance/seedance-2.0`) have their own supported ranges and pricing — check the model's page on [openrouter.ai](https://openrouter.ai/models?category=video) before use.
