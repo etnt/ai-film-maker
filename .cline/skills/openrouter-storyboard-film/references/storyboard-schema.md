@@ -81,7 +81,8 @@ Rules:
 
 Stdlib-only Python 3.10+. The script can live anywhere (repo root or inside
 the project directory). It reads `storyboard.json` (default: next to the
-script; `--storyboard FILE` to override), then per selected shot:
+script; if absent, the single `*/storyboard.json` project file one level
+below the script; `--storyboard FILE` to override), then per selected shot:
 
 **Base directory** — storyboard-relative paths resolve against the base
 directory, which defaults to the *grandparent of the storyboard file*
@@ -105,6 +106,12 @@ location is gone — moving the script must not change path resolution.
 3. Flags: `--dry-run` (print, submit nothing), `--shots ID[,ID…]`,
    `--refs-only` (only generate reference anchors), `--images-only`
    (anchors + start images, no clips), `--force-images`, `--base-dir`,
+   `--play` (print a shot-by-shot table read-through — synopsis, `Says:`
+   dialogue, audio/SFX cues, end frames — then exit; nothing is generated,
+   no API key needed, honors `--shots`),
+   `--image-model/--video-model/--video-duration/--video-resolution/
+   --video-aspect-ratio` (override the structured fields for one run;
+   overrides must still respect the model's live constraints),
    `--api-key` (default `$OPENROUTER_API_KEY`).
 
 Exit non-zero on the first failed shot (subprocess `check=True`) so failures

@@ -40,9 +40,13 @@ Duration: [4 / 6 / 8] seconds.
    the set, characters or style beyond a short style tail — the start image
    already holds them. Re-description fights the reference.
 2. **Lead with subject/action, then camera.** One primary camera move per shot.
-3. **Explicit audio labels**: `Audio:` (ambience), `Says:` (dialogue, lead-in
-   verb + colon form, max ~8 s of speech — cut lines that run longer than the
-   clip), `SFX:` (punctual events in parentheses).
+3. **Explicit audio labels**: `Audio:` (ambience), `Says:` (dialogue,
+   lead-in verb + colon form), `SFX:` (punctual events in parentheses).
+   `Says:` lines are **verbatim from the source text** — never paraphrase,
+   abbreviate or "trim to fit" a pre-chosen duration; that is how the first
+   production lost its dialogue. If a line runs longer than the clip,
+   lengthen the shot (within model-supported durations) or split the line
+   across shots — cut shots, not sentences.
 4. **Final image rule**: every prompt ends with "Ends on …" — the model uses
    the ending as its emotional destination.
 5. **Duration line must match** the shot's `duration` in `storyboard.json`.
@@ -55,6 +59,12 @@ Duration: [4 / 6 / 8] seconds.
    anchor or visual motif. A shot with zero is filler — rewrite it.
 9. **Duration discipline**: model-native clip lengths only (verify live, Stage 4
    of the pipeline). Long stories live in multiple clips, not one bloated prompt.
+10. **Dialogue coverage audit**: before rendering, tick every spoken line of
+   the source text against the `Says:` lines of the shot prompts — each line
+   exactly once, nothing dropped, nothing paraphrased. The runner's
+   read-through (`run_storyboard.py --play`) prints each shot's dialogue and
+   duration for exactly this check. A line that won't fit its clip means the
+   duration is wrong, not the words.
 
 ## Reference-image identity locking (default for character/set continuity)
 

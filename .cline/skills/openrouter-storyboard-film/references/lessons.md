@@ -53,4 +53,27 @@ Production notes discovered while using this skill. Append after each run.
   generated. (A run killed mid-request may still be billed server-side once
   without producing a file; re-running regenerates that one image.)
 
+## 2026-09-07 — Dialogue silently compressed out of the video prompts
+
+- **Prompt compression ate the film's dialogue.** The first storyboard pass
+  paraphrased the source's spoken lines down to fragments in the video
+  prompts; the film would have played as mime. Restoration (nearly verbatim
+  from `the-repairman.txt`) forced re-sizing seven shots and re-costing the
+  whole BOM (86 s → 107 s). Root cause: clip durations were chosen before
+  the dialogue was, and compression felt like a harmless word-saving step.
+- **Durations must follow speech, not the other way round.** Size
+  speech-bearing shots to the words (≈2–3 spoken words/second plus pauses),
+  then check the model supports those durations. Veo 3.1 Lite's 4/6/8 s
+  clips cannot hold the restored lines, which is why the production runs
+  seedance-2.0 (4–15 s).
+- **Duration changes touch three places.** Prompt `Duration:` line,
+  `video.duration` in `storyboard.json`, and the `command` field must stay
+  in sync, and the BOM must be re-costed whenever they move.
+- **Fix is procedural and tooling-backed, now baked into the skill:**
+  a Stage 1 dialogue inventory (every source line assigned to exactly one
+  shot, verbatim), verbatim `Says:` rules in `prompt-standards.md`, and a
+  zero-cost read-through gate before any spend (`run_storyboard.py --play`,
+  which also surfaced the need for the storyboard-discovery path fallback
+  and the `--video-*` override flags in the runner).
+
 

@@ -1,8 +1,8 @@
 # Pipeline — 7 stages from source text to finished film
 
 Worked example: `The-Repairman` project in the `generate-video` repo
-(11 shots, 86 s, ≈ $7.27 base cost). Commands assume that repo layout; adapt
-paths per project.
+(11 shots, 107 s, ≈ $20.72 base cost at 1080p). Commands assume that repo
+layout; adapt paths per project.
 
 ## Stage 0 — Gather requirements
 
@@ -11,6 +11,8 @@ Before storyboarding, pin down (ask if unclear):
 - Target length, aspect ratio (16:9 default), audio on/off.
 - Models: use the default workhorses unless told otherwise
   (see `cost-bom.md`); confirm constraints live in Stage 4.
+- Dialogue policy: whether the source's spoken lines must be carried verbatim
+  into the clips (default: yes, audio on) or the film runs silent/VO.
 - Whether the user wants the full run or only the package + BOM (dry-run).
 
 ## Stage 1 — Storyboard the source
@@ -24,6 +26,16 @@ five anchors, three-detail check); minimum bar for every shot:
 - One visual subject + one motivated camera move.
 - A deliberate insert/scale shot every ~5 shots sells what dialogue cannot.
 
+**Dialogue inventory — do this before writing any prompts.** List every
+spoken line in the source text and assign each line to exactly one shot,
+verbatim. Size speech-bearing shots to the speech (roughly 2–3 spoken words
+per second plus beats of silence between lines). Paraphrasing or trimming
+lines to fit a pre-chosen duration is how dialogue gets silently lost: the
+first production compressed its lines into fragments, then had to restore
+them from the source and re-size seven shots (86 s → 107 s) afterwards.
+Keep the inventory in the project notes and tick each line off against a
+`Says:` line before Stage 6.
+
 Number shots `shot-01`, `shot-02`, … — the zero-padded id is the join key for
 all filenames, JSON ordering and the final concat.
 
@@ -32,6 +44,9 @@ all filenames, JSON ordering and the final concat.
 Per shot, two self-contained files following `prompt-standards.md`:
 - `shot-NN-image.txt` — start-image generation prompt (still frame).
 - `shot-NN-video.txt` — video generation prompt (motion/audio only).
+  Carry source dialogue **verbatim** into the `Says:` line — never paraphrase
+  or trim. If a line doesn't fit the shot, lengthen or split the shot
+  (within Stage 4 model limits), not the words.
 Plus `style-guide.txt` — shared style + character bible (reference material;
 individual prompts must still be self-contained).
 Plus, when characters/sets recur, one **reference anchor prompt per anchor**
@@ -57,8 +72,14 @@ curl -s https://openrouter.ai/api/v1/images/models/{model}/endpoints   # per-end
 ```
 
 Adjust the storyboard to what the models actually support — e.g. Veo 3.1 Lite
-only accepts 4/6/8 s clips, so 10 s shots were trimmed to 8 s in the worked
-example. Record the checked date next to the prices you use.
+only accepts 4/6/8 s clips, which cannot hold the worked example's restored
+dialogue; the production therefore uses seedance-2.0 (4–15 s) with durations
+sized to the speech. Record the checked date next to the prices you use.
+
+**When a duration changes, dialogue changes with it.** Re-check every
+`Says:` line in the affected shot still fits its clip, and keep the three
+copies of the value in sync: the prompt's `Duration:` line, `video.duration`
+in `storyboard.json`, and the `command` field. Then re-cost the BOM.
 
 ## Stage 5 — BOM (`bom.md`)
 
@@ -68,19 +89,29 @@ polling). If the user only asked for estimates, stop here.
 
 ## Stage 6 — Generate
 
-**Review gate: never render clips before the stills are approved.** A wrong
-face caught at the image stage costs a $0.035 re-roll; caught after clip
-generation it costs $0.64 per clip (plus a re-render).
+**Read-through gate: never render clips before the dialogue audit passes.**
+A dropped or truncated line is invisible in the stills and only surfaces
+after you have paid for clips.
 
 ```bash
-python3 <project>/run_storyboard.py --dry-run      # always first: zero cost
-python3 <project>/run_storyboard.py --refs-only    # 1) reference anchors
-python3 <project>/run_storyboard.py --images-only  # 2) all start images
-# 3) HUMAN/VISION REVIEW of images/ against the anchors and each other;
+python3 <project>/run_storyboard.py --play         # 0) table read-through (zero cost, no API key)
+python3 <project>/run_storyboard.py --dry-run      # 1) preview, zero cost
+python3 <project>/run_storyboard.py --refs-only    # 2) reference anchors
+python3 <project>/run_storyboard.py --images-only  # 3) all start images
+# 4) HUMAN/VISION REVIEW of images/ against the anchors and each other;
 #    re-roll offenders with --shots/--force-images before proceeding
-python3 <project>/run_storyboard.py                # 4) clips
+python3 <project>/run_storyboard.py                # 5) clips
 python3 <project>/run_storyboard.py --shots shot-04 --force-images  # re-roll one still
 ```
+
+`--play` prints a shot-by-shot read-through (synopsis, the `Says:` dialogue
+pulled from each video prompt, audio/SFX cues, end frames) and honors
+`--shots` for partial playbacks — read the film aloud against the durations
+and tick off the Stage 1 dialogue inventory before spending anything.
+
+**Still-review gate: never render clips before the stills are approved.** A
+wrong face caught at the image stage costs a $0.035 re-roll; caught after
+clip generation it costs $0.64 per clip (plus a re-render).
 
 The runner generates reference anchors first, then each missing start image
 with its `input_references` identity locks, then invokes `generate_video.py`
