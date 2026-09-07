@@ -274,6 +274,7 @@ def wait_for_completion(submit_result: dict, api_key: str,
 def download_video(url: str, output_path: Path, api_key: str | None) -> None:
     """Stream the finished clip to disk (try with auth, then without)."""
     log(f"Downloading video to '{output_path}' ...")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
 
     attempts = [("with auth", api_key), ("without auth", None)] if api_key \
         else [("without auth", None)]

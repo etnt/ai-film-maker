@@ -110,6 +110,8 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool) ->
     command.extend(video_args)
 
     log(f"[{shot['id']}] rendering clip -> {video_cfg['output_file']}")
+    if not dry_run:
+        (base / video_cfg["output_file"]).parent.mkdir(parents=True, exist_ok=True)
     if dry_run:
         print(" ".join(command))
         return
