@@ -1,0 +1,46 @@
+{
+  "project": {
+    "title": "<FILM TITLE>",
+    "logline": "<one sentence>",
+    "source_text": "<project>/source.txt",
+    "storyboard_doc": "<project>/storyboard.md",
+    "created": "<YYYY-MM-DD>",
+    "style_guide_file": "<project>/prompts/style-guide.txt",
+    "characters": {
+      "<char_a>": "<canonical physical description, copied verbatim into image prompts>",
+      "<char_b>": "<...>"
+    }
+  },
+  "defaults": {
+    "image_model": "bytedance-seed/seedream-5-0-lite",
+    "image_aspect_ratio": "16:9",
+    "video_model": "google/veo-3.1-lite",
+    "video_resolution": "1080p",
+    "video_aspect_ratio": "16:9",
+    "video_with_audio": true
+  },
+  "shots": [
+    {
+      "id": "shot-01",
+      "title": "<SHOT TITLE>",
+      "synopsis": "<one-line story beat>",
+      "start_image": {
+        "prompt_file": "<project>/prompts/shot-01-image.txt",
+        "output_file": "<project>/images/shot-01.png",
+        "model": "bytedance-seed/seedream-5-0-lite",
+        "aspect_ratio": "16:9"
+      },
+      "video": {
+        "prompt_file": "<project>/prompts/shot-01-video.txt",
+        "start_image": "<project>/images/shot-01.png",
+        "model": "google/veo-3.1-lite",
+        "duration": 8,
+        "resolution": "1080p",
+        "aspect_ratio": "16:9",
+        "audio": true,
+        "output_file": "<project>/clips/shot-01.mp4",
+        "command": "python3 generate_video.py -i <project>/images/shot-01.png -f <project>/prompts/shot-01-video.txt -o <project>/clips/shot-01.mp4 -m google/veo-3.1-lite --duration 8 --resolution 1080p --aspect-ratio 16:9"
+      }
+    }
+  ]
+}
