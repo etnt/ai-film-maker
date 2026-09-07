@@ -19,8 +19,10 @@ Examples:
   python3 run_storyboard.py --force-images
 
 Requires only the Python standard library (no external packages).
-Paths in storyboard.json are relative to the repository root (the parent of
-this script's directory).
+Paths in storyboard.json are relative to the base directory, which defaults
+to the parent of the storyboard's project directory (i.e. the grandparent of
+storyboard.json — the repository root in the standard layout). Override with
+--base-dir. The script itself can live anywhere.
 """
 
 import argparse
@@ -32,7 +34,6 @@ import sys
 import urllib.request
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 IMAGES_API_URL = "https://openrouter.ai/api/v1/images"
 
 
@@ -52,15 +53,15 @@ def load_storyboard(path: Path) -> dict:
         die(f"cannot read storyboard {path}: {exc}")
 
 
-def generate_start_image(shot: dict, api_key: str, force: bool) -> Path:
+def generate_start_image(shot: dict, api_key: str, base: Path, force: bool) -> Path:
     """Generate the shot's start image via the OpenRouter Image API."""
     image_cfg = shot["start_image"]
-    out_path = REPO_ROOT / image_cfg["output_file"]
+    out_path = base / image_cfg["output_file"]
     if out_path.exists() and not force:
         log(f"[{shot['id']}] start image exists: {out_path}")
         return out_path
 
-    prompt_file = REPO_ROOT / image_cfg["prompt_file"]
+    prompt_file = base / image_cfg["prompt_file"]
     prompt = prompt_file.read_text(encoding="utf-8")
     payload = {
         "model": image_cfg.get("model", "bytedance-seed/seedream-5-0-lite"),
@@ -91,14 +92,14 @@ def generate_start_image(shot: dict, api_key: str, force: bool) -> Path:
     return out_path
 
 
-def render_clip(shot: dict, video_args: list[str], dry_run: bool) -> None:
+def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool) -> None:
     """Invoke generate_video.py for one shot."""
     video_cfg = shot["video"]
     command = [
-        sys.executable, str(REPO_ROOT / "generate_video.py"),
-        "-i", str(REPO_ROOT / video_cfg["start_image"]),
-        "-f", str(REPO_ROOT / video_cfg["prompt_file"]),
-        "-o", str(REPO_ROOT / video_cfg["output_file"]),
+        sys.executable, str(base / "generate_video.py"),
+        "-i", str(base / video_cfg["start_image"]),
+        "-f", str(base / video_cfg["prompt_file"]),
+        "-o", str(base / video_cfg["output_file"]),
         "-m", video_cfg.get("model", "google/veo-3.1-lite"),
         "--duration", str(video_cfg.get("duration", 8)),
         "--resolution", video_cfg.get("resolution", "1080p"),
@@ -122,6 +123,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--storyboard", metavar="FILE",
                         default=str(script_dir / "storyboard.json"),
                         help="storyboard JSON (default: next to this script)")
+    parser.add_argument("--base-dir", metavar="DIR",
+                        help="base directory for storyboard-relative paths "
+                             "(default: the grandparent of the storyboard "
+                             "file, i.e. the repo root in the standard layout)")
     parser.add_argument("--shots", metavar="ID[,ID...]",
                         help="only process the given shot ids")
     parser.add_argument("--images-only", action="store_true",
@@ -139,7 +144,13 @@ def main(argv: list[str] | None = None) -> None:
         die("No API key found. Set the OPENROUTER_API_KEY environment variable "
             "or pass --api-key.")
 
-    storyboard = load_storyboard(Path(args.storyboard))
+    storyboard_path = Path(args.storyboard).resolve()
+    base = (Path(args.base_dir).resolve() if args.base_dir
+            else storyboard_path.parent.parent)
+    if not base.exists():
+        die(f"base directory does not exist: {base}")
+
+    storyboard = load_storyboard(storyboard_path)
     selected = set(args.shots.split(",")) if args.shots else None
 
     for shot in storyboard["shots"]:
@@ -147,12 +158,12 @@ def main(argv: list[str] | None = None) -> None:
             continue
         if args.dry_run:
             log(f"[{shot['id']}] {shot['title']}")
-            log(f"  image prompt: {REPO_ROOT / shot['start_image']['prompt_file']}")
-            log(f"  video prompt: {REPO_ROOT / shot['video']['prompt_file']}")
+            log(f"  image prompt: {base / shot['start_image']['prompt_file']}")
+            log(f"  video prompt: {base / shot['video']['prompt_file']}")
         else:
-            generate_start_image(shot, api_key, force=args.force_images)
+            generate_start_image(shot, api_key, base, force=args.force_images)
         if not args.images_only:
-            render_clip(shot, ["--dry-run"] if args.dry_run else [], args.dry_run)
+            render_clip(shot, base, ["--dry-run"] if args.dry_run else [], args.dry_run)
 
     if args.dry_run:
         print("\nDry run: nothing was submitted.", file=sys.stderr)

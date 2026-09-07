@@ -68,18 +68,26 @@ Rules:
 
 ## Runner contract (`run_storyboard.py`)
 
-Stdlib-only Python 3.10+. Reads `storyboard.json` (default: next to the
+Stdlib-only Python 3.10+. The script can live anywhere (repo root or inside
+the project directory). It reads `storyboard.json` (default: next to the
 script; `--storyboard FILE` to override), then per selected shot:
+
+**Base directory** — storyboard-relative paths resolve against the base
+directory, which defaults to the *grandparent of the storyboard file*
+(`storyboard.json`'s parent is the project directory; its parent is the repo
+root in the standard layout). Override with `--base-dir DIR` for non-standard
+layouts. The old convention of deriving the base from the script's own
+location is gone — moving the script must not change path resolution.
 
 1. **Start image**: if missing (or `--force-images`), POST the image prompt to
    `https://openrouter.ai/api/v1/images` with `{model, prompt, aspect_ratio}`;
    decode `data[0].b64_json` to `output_file`.
-2. **Clip**: invoke `generate_video.py` from the repo root with
+2. **Clip**: invoke `generate_video.py` (looked up in the base directory) with
    `-i <start_image> -f <prompt_file> -o <output_file> -m <model>
    --duration N --resolution R --aspect-ratio A` (+ `--no-audio` when
    `audio: false`).
 3. Flags: `--dry-run` (print, submit nothing), `--shots ID[,ID…]`,
-   `--images-only`, `--force-images`, `--api-key` (default
+   `--images-only`, `--force-images`, `--base-dir`, `--api-key` (default
    `$OPENROUTER_API_KEY`).
 
 Exit non-zero on the first failed shot (subprocess `check=True`) so failures
