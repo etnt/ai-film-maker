@@ -76,6 +76,7 @@ Existing images and clips are kept — re-running only fills in what's missing.
 
 ```bash
 python3 run_storyboard.py --dry-run                     # preview, zero cost
+python3 run_storyboard.py --play                        # table read-through of the storyboard, zero cost
 python3 run_storyboard.py --refs-only                   # only reference anchors
 python3 run_storyboard.py --images-only                 # anchors + start stills, no clips
 python3 run_storyboard.py                               # anchors + stills + clips
@@ -90,14 +91,18 @@ Paths in `storyboard.json` are relative to the base directory, which defaults to
 
 | Option | Description |
 |---|---|
-| `--storyboard FILE` | Storyboard JSON (default: `storyboard.json` next to the script) |
+| `--storyboard FILE` | Storyboard JSON (default: `storyboard.json` next to the script; if absent, the single `*/storyboard.json` project file one level below the script) |
 | `--base-dir DIR` | Base directory for storyboard-relative paths |
 | `--shots ID[,ID...]` | Only process the given shot ids |
 | `--refs-only` | Generate only the reference anchor images |
 | `--images-only` | Generate anchors + start images; never render clips |
+| `--play` | Print a shot-by-shot read-through (synopsis, dialogue, audio cues) and exit; nothing is generated, no API key needed |
 | `--force-images` | Regenerate anchors and start images even if they exist |
 | `--image-model SLUG` | Override the image model for anchors and start images |
 | `--video-model SLUG` | Override the video model used for clips |
+| `--video-duration SEC` | Override clip duration (must be supported by the model) |
+| `--video-resolution RES` | Override clip resolution, e.g. `2K`, `1080p` |
+| `--video-aspect-ratio RATIO` | Override clip aspect ratio, e.g. `16:9` |
 | `--api-key KEY` | API key (default: `$OPENROUTER_API_KEY`) |
 | `--dry-run` | Print what would be generated, submit nothing |
 | `--fail-fast` | Stop after the first failed shot (default: keep going and summarise) |

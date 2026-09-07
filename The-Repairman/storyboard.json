@@ -119,12 +119,12 @@
         "prompt_file": "The-Repairman/prompts/shot-02-video.txt",
         "start_image": "The-Repairman/images/shot-02.png",
         "model": "bytedance/seedance-2.0",
-        "duration": 8,
+        "duration": 10,
         "resolution": "1080p",
         "aspect_ratio": "16:9",
         "audio": true,
         "output_file": "The-Repairman/clips/shot-02.mp4",
-        "command": "python3 generate_video.py -i The-Repairman/images/shot-02.png -f The-Repairman/prompts/shot-02-video.txt -o The-Repairman/clips/shot-02.mp4 -m bytedance/seedance-2.0 --duration 8 --resolution 1080p --aspect-ratio 16:9"
+        "command": "python3 generate_video.py -i The-Repairman/images/shot-02.png -f The-Repairman/prompts/shot-02-video.txt -o The-Repairman/clips/shot-02.mp4 -m bytedance/seedance-2.0 --duration 10 --resolution 1080p --aspect-ratio 16:9"
       }
     },
     {
@@ -155,12 +155,12 @@
         "prompt_file": "The-Repairman/prompts/shot-03-video.txt",
         "start_image": "The-Repairman/images/shot-03.png",
         "model": "bytedance/seedance-2.0",
-        "duration": 6,
+        "duration": 8,
         "resolution": "1080p",
         "aspect_ratio": "16:9",
         "audio": true,
         "output_file": "The-Repairman/clips/shot-03.mp4",
-        "command": "python3 generate_video.py -i The-Repairman/images/shot-03.png -f The-Repairman/prompts/shot-03-video.txt -o The-Repairman/clips/shot-03.mp4 -m bytedance/seedance-2.0 --duration 6 --resolution 1080p --aspect-ratio 16:9"
+        "command": "python3 generate_video.py -i The-Repairman/images/shot-03.png -f The-Repairman/prompts/shot-03-video.txt -o The-Repairman/clips/shot-03.mp4 -m bytedance/seedance-2.0 --duration 8 --resolution 1080p --aspect-ratio 16:9"
       }
     },
     {
@@ -227,12 +227,12 @@
         "prompt_file": "The-Repairman/prompts/shot-05-video.txt",
         "start_image": "The-Repairman/images/shot-05.png",
         "model": "bytedance/seedance-2.0",
-        "duration": 8,
+        "duration": 10,
         "resolution": "1080p",
         "aspect_ratio": "16:9",
         "audio": true,
         "output_file": "The-Repairman/clips/shot-05.mp4",
-        "command": "python3 generate_video.py -i The-Repairman/images/shot-05.png -f The-Repairman/prompts/shot-05-video.txt -o The-Repairman/clips/shot-05.mp4 -m bytedance/seedance-2.0 --duration 8 --resolution 1080p --aspect-ratio 16:9"
+        "command": "python3 generate_video.py -i The-Repairman/images/shot-05.png -f The-Repairman/prompts/shot-05-video.txt -o The-Repairman/clips/shot-05.mp4 -m bytedance/seedance-2.0 --duration 10 --resolution 1080p --aspect-ratio 16:9"
       }
     },
     {
@@ -263,12 +263,12 @@
         "prompt_file": "The-Repairman/prompts/shot-06-video.txt",
         "start_image": "The-Repairman/images/shot-06.png",
         "model": "bytedance/seedance-2.0",
-        "duration": 8,
+        "duration": 10,
         "resolution": "1080p",
         "aspect_ratio": "16:9",
         "audio": true,
         "output_file": "The-Repairman/clips/shot-06.mp4",
-        "command": "python3 generate_video.py -i The-Repairman/images/shot-06.png -f The-Repairman/prompts/shot-06-video.txt -o The-Repairman/clips/shot-06.mp4 -m bytedance/seedance-2.0 --duration 8 --resolution 1080p --aspect-ratio 16:9"
+        "command": "python3 generate_video.py -i The-Repairman/images/shot-06.png -f The-Repairman/prompts/shot-06-video.txt -o The-Repairman/clips/shot-06.mp4 -m bytedance/seedance-2.0 --duration 10 --resolution 1080p --aspect-ratio 16:9"
       }
     },
     {
@@ -299,12 +299,12 @@
         "prompt_file": "The-Repairman/prompts/shot-07-video.txt",
         "start_image": "The-Repairman/images/shot-07.png",
         "model": "bytedance/seedance-2.0",
-        "duration": 8,
+        "duration": 15,
         "resolution": "1080p",
         "aspect_ratio": "16:9",
         "audio": true,
         "output_file": "The-Repairman/clips/shot-07.mp4",
-        "command": "python3 generate_video.py -i The-Repairman/images/shot-07.png -f The-Repairman/prompts/shot-07-video.txt -o The-Repairman/clips/shot-07.mp4 -m bytedance/seedance-2.0 --duration 8 --resolution 1080p --aspect-ratio 16:9"
+        "command": "python3 generate_video.py -i The-Repairman/images/shot-07.png -f The-Repairman/prompts/shot-07-video.txt -o The-Repairman/clips/shot-07.mp4 -m bytedance/seedance-2.0 --duration 15 --resolution 1080p --aspect-ratio 16:9"
       }
     },
     {
@@ -335,12 +335,12 @@
         "prompt_file": "The-Repairman/prompts/shot-08-video.txt",
         "start_image": "The-Repairman/images/shot-08.png",
         "model": "bytedance/seedance-2.0",
-        "duration": 8,
+        "duration": 12,
         "resolution": "1080p",
         "aspect_ratio": "16:9",
         "audio": true,
         "output_file": "The-Repairman/clips/shot-08.mp4",
-        "command": "python3 generate_video.py -i The-Repairman/images/shot-08.png -f The-Repairman/prompts/shot-08-video.txt -o The-Repairman/clips/shot-08.mp4 -m bytedance/seedance-2.0 --duration 8 --resolution 1080p --aspect-ratio 16:9"
+        "command": "python3 generate_video.py -i The-Repairman/images/shot-08.png -f The-Repairman/prompts/shot-08-video.txt -o The-Repairman/clips/shot-08.mp4 -m bytedance/seedance-2.0 --duration 12 --resolution 1080p --aspect-ratio 16:9"
       }
     },
     {
@@ -393,12 +393,12 @@
         "prompt_file": "The-Repairman/prompts/shot-10-video.txt",
         "start_image": "The-Repairman/images/shot-10.png",
         "model": "bytedance/seedance-2.0",
-        "duration": 8,
+        "duration": 10,
         "resolution": "1080p",
         "aspect_ratio": "16:9",
         "audio": true,
         "output_file": "The-Repairman/clips/shot-10.mp4",
-        "command": "python3 generate_video.py -i The-Repairman/images/shot-10.png -f The-Repairman/prompts/shot-10-video.txt -o The-Repairman/clips/shot-10.mp4 -m bytedance/seedance-2.0 --duration 8 --resolution 1080p --aspect-ratio 16:9"
+        "command": "python3 generate_video.py -i The-Repairman/images/shot-10.png -f The-Repairman/prompts/shot-10-video.txt -o The-Repairman/clips/shot-10.mp4 -m bytedance/seedance-2.0 --duration 10 --resolution 1080p --aspect-ratio 16:9"
       }
     },
     {

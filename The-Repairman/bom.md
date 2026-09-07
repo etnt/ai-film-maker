@@ -6,50 +6,54 @@ storyboard, using the **default workhorse models** recommended in the docs:
 | Stage | Model | Unit price (live `pricing_skus`, 2026-09-07) |
 |---|---|---|
 | Start images | `bytedance-seed/seedream-5-0-lite` | $0.035 flat per image (2K, any aspect) |
-| Video clips | `google/veo-3.1-lite` | $0.08/s @1080p with audio · $0.05/s @720p with audio |
+| Video clips | `bytedance/seedance-2.0` | ≈ $0.19/s @1080p · ≈ $0.06/s @720p with audio (token-based estimates — verify via `usage.cost`) |
 
 Workhorse video config: **1080p, 16:9, audio on, image-to-video (first frame)**.
 
-> Model constraints applied: Veo 3.1 Lite supports **4/6/8 s clips only**, so
-> shot-04 and shot-10 were trimmed from 10 s to 8 s in `storyboard.json`
-> (film runs 86 s instead of 90 s). Resolutions: 720p/1080p; aspect: 16:9/9:16.
+> Model constraints applied: seedance-2.0 supports **4–15 s** clips; durations
+> follow the restored dialogue in `storyboard.json` (speech-bearing shots run
+> 10/12/15 s, inserts stay at 8 s; film runs 107 s). Resolutions:
+> 480p/720p/1080p (+4K); aspects include 16:9 and 9:16.
 
 ## Per-shot line items
 
 | # | Shot | Dur | Image $ | Video $ (1080p) | Video $ (720p) |
 |---|---|---|---|---|---|
-| 01 | The Grin | 8 s | 0.035 | 0.64 | 0.40 |
-| 02 | I Quit | 8 s | 0.035 | 0.64 | 0.40 |
-| 03 | The Contract | 6 s | 0.035 | 0.48 | 0.30 |
-| 04 | Burned to Ashes | 8 s | 0.035 | 0.64 | 0.40 |
-| 05 | The Duplicate | 8 s | 0.035 | 0.64 | 0.40 |
-| 06 | Defeated — The Assignment | 8 s | 0.035 | 0.64 | 0.40 |
-| 07 | The Monstrosity on Paper | 8 s | 0.035 | 0.64 | 0.40 |
-| 08 | Lecture Forty-four | 8 s | 0.035 | 0.64 | 0.40 |
-| 09 | The Detour | 8 s | 0.035 | 0.64 | 0.40 |
-| 10 | The Throw and the Warning | 8 s | 0.035 | 0.64 | 0.40 |
-| 11 | Down the Hall | 8 s | 0.035 | 0.64 | 0.40 |
-| | **Subtotal** | **86 s** | **$0.39** | **$6.88** | **$4.30** |
+| 01 | The Grin | 8 s | 0.035 | 1.52 | 0.48 |
+| 02 | I Quit | 10 s | 0.035 | 1.90 | 0.60 |
+| 03 | The Contract | 8 s | 0.035 | 1.52 | 0.48 |
+| 04 | Burned to Ashes | 8 s | 0.035 | 1.52 | 0.48 |
+| 05 | The Duplicate | 10 s | 0.035 | 1.90 | 0.60 |
+| 06 | Defeated — The Assignment | 10 s | 0.035 | 1.90 | 0.60 |
+| 07 | The Monstrosity on Paper | 15 s | 0.035 | 2.85 | 0.90 |
+| 08 | Lecture Forty-four | 12 s | 0.035 | 2.28 | 0.72 |
+| 09 | The Detour | 8 s | 0.035 | 1.52 | 0.48 |
+| 10 | The Throw and the Warning | 10 s | 0.035 | 1.90 | 0.60 |
+| 11 | Down the Hall | 8 s | 0.035 | 1.52 | 0.48 |
+| | **Subtotal** | **107 s** | **$0.39** | **$20.33** | **$6.42** |
 
 ## Cost summary
 
 | Scenario | Images | Video | Base total | + 20% retake allowance | Grand total |
 |---|---|---|---|---|---|
-| **Workhorse 1080p** (recommended) | $0.39 | $6.88 | $7.27 | +$1.45 | **≈ $8.72** |
-| Budget 720p | $0.39 | $4.30 | $4.69 | +$0.94 | **≈ $5.62** |
+| **Workhorse 1080p** (recommended) | $0.39 | $20.33 | $20.72 | +$4.14 | **≈ $24.86** |
+| Budget 720p | $0.39 | $6.42 | $6.81 | +$1.36 | **≈ $8.17** |
 
-Reference point: the previous default (`minimax/hailuo-3-max` @768p, $0.08/s,
-plus `openai/gpt-image-2` high @ ~$0.13/image) would have cost ≈ $8.63 base —
-the workhorse models deliver **higher output resolution (1080p) for less money**.
+Reference points (same 107 s of video): `google/veo-3.1-lite`
+($0.08/s @1080p with audio) would cost ≈ $8.56 — cheaper per second, but it
+only supports 4/6/8 s clips, which cannot hold the restored dialogue;
+`minimax/hailuo-3-max` @768p ($0.08/s, 5–15 s) ≈ $8.56. Seedance 2.0 is
+token-billed, so treat the figures above as estimates and reconcile against
+the `usage` field of each clip's `.json` sidecar after the run.
 
 ## Time estimate (single-threaded, via `run_storyboard.py`)
 
 | Stage | Per unit (est.) | Units | Total (est.) |
 |---|---|---|---|
 | Start images (seedream-5-0-lite) | 15–45 s | 11 | ≈ 3–8 min |
-| Video clips (veo-3.1-lite) | 1–3 min incl. polling | 11 | ≈ 12–35 min |
+| Video clips (seedance-2.0, 8–15 s clips) | 1–4 min incl. polling | 11 | ≈ 15–45 min |
 | Concat + QC | ~2 min | 1 | ≈ 2 min |
-| **Wall clock, serial** | | | **≈ 20–45 min (typ. ~30 min)** |
+| **Wall clock, serial** | | | **≈ 25–55 min (typ. ~35 min)** |
 
 Running video jobs 3-at-a-time brings the typical wall clock down to
 **≈ 12–18 min**. Generation time is server-load dependent; the exact time and
@@ -60,7 +64,8 @@ cost of each job are recorded in the `.json` sidecar next to every clip
 
 - One generation attempt per shot; the 20 % retake allowance covers typical
   failed jobs and creative re-rolls of the weakest clips. Re-rolling a single
-  8 s clip costs $0.64 (1080p) / $0.40 (720p).
+  clip costs $1.52–$2.85 (1080p) / $0.48–$0.90 (720p) depending on its
+  duration.
 - Start images are generated once and reused across re-rolls (free to keep).
 - Final edit, color/level normalization between clips, titles/credits, and a
   dedicated music track are **not** included (ffmpeg concat of the clips with

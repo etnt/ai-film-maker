@@ -2,7 +2,8 @@
 
 Adapted from `the-repairman.txt` (the office scene). Machine-readable version:
 [`storyboard.json`](storyboard.json) — every shot links its prompt files,
-start image and output clip so `run_storyboard.py` can automate the whole film.
+start image and output clip so `run_storyboard.py` (at the repository root)
+can automate the whole film.
 
 ## Style bible
 
@@ -21,20 +22,21 @@ characters + action) so it works standalone with `generate_video.py`.
 
 ## Shot list
 
-All clips: `google/veo-3.1-lite`, 1080p, 16:9, with audio (4/6/8 s clips —
-shot-04 and shot-10 trimmed to 8 s). Total 86 s. Cost/time breakdown:
-[`bom.md`](bom.md).
+All clips: `bytedance/seedance-2.0` (per `storyboard.json`; supports 4–15 s),
+1080p, 16:9, with audio. Durations are sized to the restored dialogue —
+speech-bearing shots run 10–15 s, action/insert shots stay at 8 s.
+Total 107 s. Cost/time breakdown: [`bom.md`](bom.md).
 
 | # | Title | Story beat (source) | Dur |
 |---|---|---|---|
 | 01 | The Grin | Establishing: office; the Old Man's look of intense glee; the Repairman before the desk. | 8 s |
-| 02 | I Quit | "I quit. Don't bother telling me…" — bold attack as the best defense; the Old Man chortles. | 8 s |
-| 03 | The Contract | Button pressed; the steel-and-vanadium-bound contract slides from the delivery slot. | 6 s |
-| 04 | Burned to Ashes | Contract hurled into the air; Solar drawn; wide-angle shot burns it to ashes midair. | 10 s |
-| 05 | The Duplicate | "…a duplicate of your contract–like this one here." 113 credits deducted; secretary plate. | 8 s |
-| 06 | Defeated — The Assignment | Slumped defeat; the Old Man fondles the contract; repair job on a Mark III beacon. | 8 s |
-| 07 | The Monstrosity on Paper | Blueprints: a distillery-like beacon, hundreds of meters tall, 2000+ years old. | 8 s |
-| 08 | Lecture Forty-four | The Old Man looms over the desk breathing into his face; "The ships must go through!" | 8 s |
+| 02 | I Quit | "I quit. Don't bother telling me what dirty job you have cooked up…" — bold attack as the best defense; the Old Man chortles. | 10 s |
+| 03 | The Contract | "This is your contract… a steel-and-vanadium-bound contract that you couldn't crack with a molecular disruptor."; it slides from the delivery slot. | 8 s |
+| 04 | Burned to Ashes | Contract hurled into the air; Solar drawn; wide-angle shot burns it to ashes midair. | 8 s |
+| 05 | The Duplicate | "I should have said a duplicate of your contract–like this one here." + 13 credits and a 100-credit Solar fine deducted; secretary plate. | 10 s |
+| 06 | Defeated — The Assignment | Slumped defeat; the Old Man fondles the contract: "…you can't quit. Ever… It's a Mark III beacon…" / "What kind of beacon?" | 10 s |
+| 07 | The Monstrosity on Paper | "Mark III. Records dug the specs out of their oldest warehouse…" / "It's a monstrosity! … build a new one." | 15 s |
+| 08 | Lecture Forty-four | "This department is officially called Maintenance and Repair…" … "The ships must go through! The beacons must operate!" | 12 s |
 | 09 | The Detour | Insert: the dead beacon above a rusty planet; freighters making wide detour arcs. | 8 s |
 | 10 | The Throw and the Warning | Mark III file thrown across the office; at the door, the Algol II bank-account warning. | 10 s |
 | 11 | Down the Hall | Walking the corridor, weak smile; scheming to move the money before the spies catch on. | 8 s |
@@ -56,6 +58,10 @@ All prompt files follow the local `video` / `image` skills (`~/git/visual-skills
 
 ## Editing notes
 
+- Dialogue is restored nearly verbatim from `the-repairman.txt` in shots 02,
+  03, 05, 06, 07, 08 and 10 (the `Says:` lines in each video prompt); clip
+  durations were sized to the spoken lines (seedance-2.0 supports 4–15 s).
+  Read the film through with `python3 run_storyboard.py --play`.
 - Sequence order is the JSON array order; hard cuts throughout.
 - Shots 03→04→05 read as one continuous gag — keep the delivery-slot rhythm.
 - Shot 09 is a scale/texture insert between the lecture and the exit; it also
@@ -70,7 +76,6 @@ The-Repairman/
 ├── the-repairman.txt        source scene text
 ├── storyboard.md            this document
 ├── storyboard.json          machine-readable shot list (single source of truth)
-├── run_storyboard.py        automation runner (images + clips)
 ├── prompts/
 │   ├── style-guide.txt      shared style/character bible
 │   ├── shot-NN-image.txt    start-image generation prompt per shot
@@ -84,16 +89,22 @@ The-Repairman/
 ```bash
 export OPENROUTER_API_KEY=sk-or-v1-...
 
+# Read the storyboard through, shot by shot (dialogue + audio cues), zero cost
+python3 run_storyboard.py --play
+
 # Preview all commands/prompts at no cost
-python3 The-Repairman/run_storyboard.py --dry-run
+python3 run_storyboard.py --dry-run
 
 # Generate all start images and clips
-python3 The-Repairman/run_storyboard.py
+python3 run_storyboard.py
 
 # Just the start images, or a single shot
-python3 The-Repairman/run_storyboard.py --images-only
-python3 The-Repairman/run_storyboard.py --shots shot-04
+python3 run_storyboard.py --images-only
+python3 run_storyboard.py --shots shot-04
 ```
+
+(The runner lives at the repository root; with no `--storyboard` given it
+falls back to the single `*/storyboard.json` project file below it.)
 
 Or run any single shot by hand, exactly as listed in each shot's
 `video.command` field in `storyboard.json`, e.g.:

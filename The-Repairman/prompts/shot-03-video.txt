@@ -1,11 +1,14 @@
 Maintain the subject from the first frame. The camera dollies slowly sideways along
 the steel-and-vanadium document as it slides out of the delivery slot; tungsten glints
 race along the riveted binding; the last plate thuds onto the desk and a pudgy hand in
-a midnight-blue sleeve gives the document a satisfied pat. Shallow depth of field,
-hard specular highlights, 1950s atomic-age pulp look, 35mm grain.
+a midnight-blue sleeve gives the document a satisfied pat as the executive purrs his
+introduction. Shallow depth of field, hard specular highlights, 1950s atomic-age pulp
+look, 35mm grain.
 
-Audio: heavy mechanical slide, metallic clunk, quiet office hum.
+Audio: heavy mechanical slide, metallic clunk, the executive's purring voice, quiet
+office hum.
 SFX: (one ringing metallic tap as the hand pats the binding).
+Says: The executive says: "This is your contract. It tells how and when you will work. A steel-and-vanadium-bound contract that you couldn't crack with a molecular disruptor."
 
 Ends on the pudgy hand resting flat on the steel binding.
-Duration: 6 seconds.
+Duration: 8 seconds.

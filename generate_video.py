@@ -80,8 +80,11 @@ def log(message: str) -> None:
 TRANSIENT_HTTP_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
 
 HTTP_ERROR_HINTS = {
-    400: "the request was rejected as malformed (check duration/resolution/"
-         "aspect-ratio values against what this model supports)",
+    400: "the request was rejected as malformed — the server's message above "
+         "usually lists the supported values; override duration/resolution/"
+         "aspect-ratio accordingly (--video-duration/--video-resolution/"
+         "--video-aspect-ratio in run_storyboard.py, or --duration/"
+         "--resolution/--aspect-ratio here)",
     401: "authentication failed — check OPENROUTER_API_KEY / --api-key",
     402: "insufficient credits on the OpenRouter account "
          "(https://openrouter.ai/credits)",
