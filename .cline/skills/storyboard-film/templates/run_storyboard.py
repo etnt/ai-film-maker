@@ -19,6 +19,7 @@ Examples:
   python3 run_storyboard.py --play               # table read-through: print
                                                  #   the storyboard shot by shot
     python3 run_storyboard.py --create-deck        # browsable HTML shot deck
+    python3 run_storyboard.py --validate-dialogue  # offline voice/schema checks
   python3 run_storyboard.py --refs-only          # only reference anchors
   python3 run_storyboard.py --images-only        # anchors + shot stills
   python3 run_storyboard.py                      # anchors + stills + clips
@@ -48,6 +49,17 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from storyboard_audio import (
+    StoryboardAudioError,
+    generate_dialogue_audio,
+    raven_profile_for_storyboard,
+    validate_storyboard_audio,
+)
+from voice_providers.pocket_tts_raven import (
+    PocketTtsRavenProvider,
+    load_raven_installation,
+)
 
 IMAGES_API_URL = "https://openrouter.ai/api/v1/images"
 
@@ -533,6 +545,16 @@ def main(argv: list[str] | None = None) -> None:
                         help="create a dark blue HTML review deck in the "
                              "storyboard project's deck/ directory, then exit; "
                              "requires existing start images but no API key")
+    parser.add_argument("--validate-dialogue", action="store_true",
+                        help="validate voice and dialogue configuration, local "
+                             "files, prompt parity, timing, and output paths, "
+                             "then exit; no API key or Raven runtime required")
+    parser.add_argument("--voices-only", action="store_true",
+                        help="generate or reuse selected managed dialogue WAVs, "
+                             "then exit; no OpenRouter API key required")
+    parser.add_argument("--force-audio", action="store_true",
+                        help="regenerate selected dialogue WAVs even when their "
+                             "fingerprints and sidecars match")
     parser.add_argument("--dry-run", action="store_true",
                         help="print what would be generated, submit nothing")
     parser.add_argument("--fail-fast", action="store_true",
@@ -542,7 +564,8 @@ def main(argv: list[str] | None = None) -> None:
 
     api_key = args.api_key or os.environ.get("OPENROUTER_API_KEY")
     if not api_key and not args.dry_run and not args.play \
-            and not args.create_deck:
+            and not args.create_deck and not args.validate_dialogue \
+            and not args.voices_only:
         die("No API key found. Set the OPENROUTER_API_KEY environment variable "
             "or pass --api-key.")
 
@@ -568,6 +591,71 @@ def main(argv: list[str] | None = None) -> None:
     storyboard = load_storyboard(storyboard_path)
     reference_images = storyboard.get("project", {}).get("reference_images", {})
     selected = set(args.shots.split(",")) if args.shots else None
+
+    if args.validate_dialogue:
+        try:
+            result = validate_storyboard_audio(
+                storyboard,
+                base,
+                selected=selected,
+                project_dir=storyboard_path.parent,
+            )
+        except StoryboardAudioError as exc:
+            die(f"dialogue validation failed:\n{exc}")
+        line_label = "line" if result.dialogue_count == 1 else "lines"
+        voice_label = "voice" if len(result.voice_keys) == 1 else "voices"
+        print(
+            f"Dialogue validation passed: {result.dialogue_count} dialogue "
+            f"{line_label}, {len(result.voice_keys)} {voice_label}, "
+            f"{len(result.shot_ids)} shot(s)."
+        )
+        return
+
+    if args.voices_only:
+        try:
+            validation = validate_storyboard_audio(
+                storyboard,
+                base,
+                selected=selected,
+                project_dir=storyboard_path.parent,
+            )
+            profile = raven_profile_for_storyboard(storyboard, selected)
+            installation = load_raven_installation()
+            voices_dir = storyboard_path.parent / "voices" / ".raven-cache"
+            provider = PocketTtsRavenProvider(
+                installation=installation,
+                voices_dir=voices_dir,
+                settings=profile,
+            )
+            if provider.base_url is None:
+                voices = storyboard["project"]["voices"]
+                for voice_key in validation.voice_keys:
+                    voice = voices[voice_key]
+                    provider.stage_voice(
+                        voice["voice_id"], (base / voice["reference_audio"]).resolve()
+                    )
+            runtime = {
+                "engine_revision": installation.raven_revision,
+                "onnx_runtime_version": installation.onnx_runtime_version,
+                "model_manifest_sha256": installation.model_manifest_sha256,
+            }
+            with provider:
+                result = generate_dialogue_audio(
+                    storyboard,
+                    base,
+                    provider,
+                    runtime=runtime,
+                    selected=selected,
+                    project_dir=storyboard_path.parent,
+                    force=args.force_audio,
+                )
+        except StoryboardAudioError as exc:
+            die(f"dialogue generation failed:\n{exc}")
+        print(
+            f"Dialogue generation complete: {result.generated} generated, "
+            f"{result.reused} reused."
+        )
+        return
 
     if args.image_model:
         log(f"Image model override: {args.image_model}")

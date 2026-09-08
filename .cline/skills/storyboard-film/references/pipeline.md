@@ -13,6 +13,8 @@ Before storyboarding, pin down (ask if unclear):
   (see `cost-bom.md`); confirm constraints live in Stage 4.
 - Dialogue policy: whether the source's spoken lines must be carried verbatim
   into the clips (default: yes, audio on) or the film runs silent/VO.
+- Voice policy: native model speech or consented managed voices. For managed
+  voices, identify the local reference recording and record its consent basis.
 - Whether the user wants the full run or only the package + BOM (dry-run).
 
 ## Stage 1 — Storyboard the source
@@ -34,7 +36,9 @@ lines to fit a pre-chosen duration is how dialogue gets silently lost: the
 first production compressed its lines into fragments, then had to restore
 them from the source and re-size seven shots (86 s → 107 s) afterwards.
 Keep the inventory in the project notes and tick each line off against a
-`Says:` line before Stage 6.
+`Says:` line before Stage 6. For managed voices, also encode every item in the
+shot's structured `dialogue` array; this is the machine-readable source while
+the prompt remains the human/model-facing copy.
 
 Number shots `shot-01`, `shot-02`, … — the zero-padded id is the join key for
 all filenames, JSON ordering and the final concat.
@@ -104,13 +108,16 @@ images from those prompt files; it does not synthesize missing prompts.
 
 ```bash
 python3 <project>/run_storyboard.py --play         # 0) table read-through (zero cost, no API key)
-python3 <project>/run_storyboard.py --dry-run      # 1) preview, zero cost
-python3 <project>/run_storyboard.py --refs-only    # 2) reference anchors
-python3 <project>/run_storyboard.py --images-only  # 3) all start images
-python3 <project>/run_storyboard.py --create-deck  # 4) HTML review deck (zero cost, no API key)
-# 5) HUMAN/VISION REVIEW of images/ against the anchors and each other;
+python3 <project>/run_storyboard.py --validate-dialogue # 1) managed-voice schema gate (zero cost)
+python3 tools/setup_raven.py --accept-model-terms       # 2) one-time local Raven install
+python3 <project>/run_storyboard.py --voices-only       # 3) synthesize/reuse dialogue WAVs
+python3 <project>/run_storyboard.py --dry-run      # 2) preview, zero cost
+python3 <project>/run_storyboard.py --refs-only    # 3) reference anchors
+python3 <project>/run_storyboard.py --images-only  # 4) all start images
+python3 <project>/run_storyboard.py --create-deck  # 5) HTML review deck (zero cost, no API key)
+# 6) HUMAN/VISION REVIEW of images/ against the anchors and each other;
 #    re-roll offenders with --shots/--force-images before proceeding
-python3 <project>/run_storyboard.py                # 6) clips
+python3 <project>/run_storyboard.py                # 7) clips
 python3 <project>/run_storyboard.py --shots shot-04 --force-images  # re-roll one still
 ```
 

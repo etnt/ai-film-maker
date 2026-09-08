@@ -1,3 +1,6 @@
 [submodule "vendor/visual-skills"]
 	path = vendor/visual-skills
 	url = https://github.com/etnt/visual-skills.git
+[submodule "vendor/pocket-tts-raven"]
+	path = vendor/pocket-tts-raven
+	url = https://github.com/pkalogiros/pocket-tts-raven.git

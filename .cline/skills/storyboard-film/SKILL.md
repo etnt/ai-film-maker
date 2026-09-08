@@ -32,6 +32,13 @@ and reference-anchor prompt files → `storyboard.json` → automated start-imag
    first production silently paraphrased dialogue into fragments and had to
    restore it after the fact, re-sizing seven shots and re-costing the BOM
    (see `references/lessons.md`).
+   When managed voices are configured, mirror each line in structured
+   `dialogue` data and run `run_storyboard.py --validate-dialogue` before any
+   paid generation.
+   Install the pinned local provider once with
+   `python3 tools/setup_raven.py --accept-model-terms`, then generate managed
+   dialogue with `run_storyboard.py --voices-only` (optionally `--shots` and
+   `--force-audio`). Normal storyboard runs never build or download models.
 4. **Verify model constraints and pricing LIVE before committing.** Capabilities
    change (e.g. supported durations 4/6/8 s only); query the Models APIs and
    adjust the storyboard (trim durations, swap resolutions) — then write the BOM.
@@ -64,8 +71,9 @@ and record the delta in this skill (see "Improving this skill" below).
 
 A project directory (one per film) containing `storyboard.md`,
 `storyboard.json`, `prompts/` (all per-shot prompts plus every reference-anchor
-prompt named by `project.reference_images`), `run_storyboard.py`, then generated
-`images/`, optional HTML review `deck/`, and `clips/` plus `bom.md`. Default
+prompt named by `project.reference_images`), optional consented `voices/`,
+`run_storyboard.py`, its `storyboard_audio.py` companion, then generated
+`images/`, optional HTML review `deck/`, `audio/`, and `clips/` plus `bom.md`. Default
 output is the full package; if the user only wants estimates, produce stages
 1–5 and stop before generation.
 

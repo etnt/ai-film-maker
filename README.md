@@ -30,12 +30,12 @@ Already cloned without `--recurse-submodules`? One command fixes it:
 git submodule update --init --recursive
 ```
 
-This pulls in `vendor/visual-skills` — the sibling `video` and `image`
-prompt-craft skills (CC BY 4.0, see `vendor/visual-skills/NOTICE`) that the
-`storyboard-film` Cline skill defers to for dramaturgy and model
-syntax. They are exposed to Cline via the symlinks in `.cline/skills/`
-(`video`, `image` → `vendor/visual-skills/…`). Without the submodule, those
-two skills will be missing; the storyboard skill itself still works.
+This pulls in `vendor/visual-skills` and the pinned, source-only
+`vendor/pocket-tts-raven` runtime. The sibling `video` and `image`
+prompt-craft skills (CC BY 4.0, see `vendor/visual-skills/NOTICE`) are exposed
+to Cline via the symlinks in `.cline/skills/` (`video`, `image` →
+`vendor/visual-skills/…`). Raven's native binaries and models are not stored in
+Git; see `THIRD_PARTY_NOTICES.md` and the local voice section below.
 (Windows: symlinks need `git config --global core.symlinks true` and Developer Mode.)
 
 
@@ -65,6 +65,38 @@ At any point you can audit the result at zero cost with a table read-through:
 
 ```bash
 python3 run_storyboard.py --play
+```
+
+Storyboards with structured local voices can also run the offline validation
+gate. It reads only local JSON, prompts, and reference audio:
+
+```bash
+python3 tools/setup_raven.py --validate-only
+python3 run_storyboard.py --storyboard ./The-Repairman/storyboard.json \
+  --validate-dialogue
+```
+
+The preflight verifies the pinned Raven source and macOS arm64 toolchain but
+does not download models or compile native code. To install the native runtime
+and hash-verified model set, explicitly accept the upstream model terms:
+
+```bash
+python3 tools/setup_raven.py --accept-model-terms
+python3 tools/setup_raven.py --check-installation
+```
+
+The installer builds in isolation and publishes a versioned installation under
+`~/Library/Caches/ai-video-generator/pocket-tts-raven/` only after a successful
+server health check. Normal storyboard runs never build or download models.
+
+Generate one line directly, or synthesize all selected storyboard dialogue:
+
+```bash
+python3 generate_voice.py --voice ./Project/voices/character.wav \
+  --text "The signal is clean." --output ./Project/audio/test.wav
+python3 run_storyboard.py --storyboard ./Project/storyboard.json --voices-only
+python3 run_storyboard.py --storyboard ./Project/storyboard.json \
+  --voices-only --shots shot-02,shot-03 --force-audio
 ```
 
 To actually create the video clips in the storyboard you use the
@@ -154,6 +186,8 @@ Existing images and clips are kept — re-running only fills in what's missing.
 ```bash
 python3 run_storyboard.py --dry-run                     # preview, zero cost
 python3 run_storyboard.py --play                        # table read-through of the storyboard, zero cost
+python3 run_storyboard.py --validate-dialogue           # offline voice/dialogue validation
+python3 run_storyboard.py --voices-only                 # generate/reuse managed dialogue audio
 python3 run_storyboard.py --refs-only                   # only reference anchors
 python3 run_storyboard.py --images-only                 # anchors + start stills, no clips
 python3 run_storyboard.py                               # anchors + stills + clips
@@ -176,6 +210,9 @@ the standard layout). Override with `--base-dir`.
 | `--refs-only`                | Generate only the reference anchor images |
 | `--images-only`              | Generate anchors + start images; never render clips |
 | `--play`                     | Print a shot-by-shot read-through (synopsis, dialogue, audio cues) and exit; nothing is generated, no API key needed |
+| `--validate-dialogue`        | Validate local voice/dialogue schema, files, prompt parity, timing, and paths; no API key or Raven runtime needed |
+| `--voices-only`              | Generate or reuse selected managed dialogue WAVs; no OpenRouter API key needed |
+| `--force-audio`              | Regenerate selected dialogue WAVs even when their sidecars match |
 | `--force-images`             | Regenerate anchors and start images even if they exist |
 | `--image-model SLUG`         | Override the image model for anchors and start images |
 | `--video-model SLUG`         | Override the video model used for clips |

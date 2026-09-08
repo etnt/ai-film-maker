@@ -2,7 +2,8 @@
 
 `storyboard.json` is the machine-readable single source of truth. Human docs
 reference it; the runner consumes it. Template: `templates/storyboard.json`;
-runner: `templates/run_storyboard.py` (copy both into the project directory).
+runner: `templates/run_storyboard.py`; offline audio contract:
+`templates/storyboard_audio.py` (copy all three into the project directory).
 
 ## Top level
 
@@ -32,6 +33,14 @@ runner: `templates/run_storyboard.py` (copy both into the project directory).
   of the project directory) so `command` strings run from the repo root.
 - `characters` holds the canonical identity descriptions; copy them verbatim
   into every image prompt.
+- `voices` (optional) maps character keys to managed voice definitions. The
+  initial local provider shape is:
+  `{"provider": "pocket_tts_raven", "voice_id": "<filename-safe-id>",
+  "reference_audio": "<project>/voices/<file>.wav", "consent":
+  {"basis": "<non-empty provenance basis>"}, "settings": {...}}`.
+  Reference audio must stay inside the project, voice IDs must be unique, and
+  Raven settings are limited to `precision`, `temperature`, `lsd_steps`,
+  `threads`, and `soften_commas`.
 - `reference_images` (optional but recommended) maps anchor keys to canonical
   identity/set images:
   `"<key>": {"prompt_file", "output_file", "model", "aspect_ratio",
@@ -53,6 +62,16 @@ runner: `templates/run_storyboard.py` (copy both into the project directory).
   "id": "shot-01",
   "title": "The Grin",
   "synopsis": "one-line story beat",
+  "dialogue": [
+    {
+      "id": "shot-01-line-01",
+      "character": "the_repairman",
+      "text": "Verbatim source dialogue.",
+      "start_seconds": 0.8,
+      "output_file": "<project>/audio/dialogue/shot-01-line-01.wav"
+    }
+  ],
+  "audio": { "mode": "postproduction" },
   "start_image": {
     "prompt_file": "<project>/prompts/shot-01-image.txt",
     "output_file": "<project>/images/shot-01.png",
@@ -75,6 +94,12 @@ runner: `templates/run_storyboard.py` (copy both into the project directory).
 
 Rules:
 - `id` values are zero-padded and ordered; array order = edit order.
+- `dialogue[].character` resolves to `project.voices`; dialogue IDs and output
+  paths are unique, text appears verbatim in the video prompt, and start times
+  are non-negative and ordered.
+- `audio.mode` is `native`, `postproduction`, or `conditioned`.
+  `postproduction` requires `video.audio: false` so generated voices do not
+  compete with model-native speech.
 - `video.duration` must be a value the model actually supports (verify live).
 - `command` must stay in sync with the structured fields (the runner builds
   its own argv from the fields; `command` is the human-facing equivalent).
@@ -115,6 +140,9 @@ location is gone — moving the script must not change path resolution.
    `--play` (print a shot-by-shot table read-through — synopsis, `Says:`
    dialogue, audio/SFX cues, end frames — then exit; nothing is generated,
    no API key needed, honors `--shots`),
+  `--validate-dialogue` (offline validation of voice references, consent,
+  settings, dialogue IDs/text/timing, prompt parity, and output paths; no API
+  key or Raven runtime required),
    `--image-model/--video-model/--video-duration/--video-resolution/
    --video-aspect-ratio` (override the structured fields for one run;
    overrides must still respect the model's live constraints),

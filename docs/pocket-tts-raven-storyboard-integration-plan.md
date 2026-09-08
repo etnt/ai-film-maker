@@ -2,9 +2,14 @@
 
 ## Status
 
-Proposed implementation plan based on a read-only investigation of the Raven
-integration in the sibling `guten-speak` repository. No Raven runtime, model,
-or voice assets have been copied into this repository.
+Implementation started. The Phase 0 harness and automated results live under
+[`experiments/pocket-tts-raven-phase0/`](../experiments/pocket-tts-raven-phase0/README.md).
+Phase 0 is complete: automated macOS arm64 checks and manual listening review
+both pass. Phase 1 is also complete: the pinned source submodule, installation
+manifest contract, offline setup preflight, voice/dialogue validation,
+fingerprints, WAV inspection, and stale-sidecar checks are implemented and
+covered by local tests. The parent repository tracks no generated Raven
+runtime, downloaded ONNX weights, or project voice assets.
 
 This plan specializes the provider-neutral design in
 [Character Voice Consistency Implementation Plan](character-voice-consistency-plan.md)
@@ -24,8 +29,8 @@ The investigated implementation proves that Raven can:
 - Stream mono float32 PCM at 24 kHz.
 - Run through a native CLI, an OpenAI-compatible local HTTP server, or a shared
   library intended for Python FFI.
-- Generate complete PCM16 WAV files suitable for the planned FFmpeg mixing and
-  muxing stages.
+- Generate complete IEEE float32 WAV files that can be validated and converted
+  to the pipeline's canonical PCM16 dialogue format before mixing.
 
 The recommended integration path is:
 
@@ -184,15 +189,125 @@ general voice plan:
 
 ```text
 run_storyboard.py
+generate_voice.py
 storyboard_audio.py
 voice_providers/
   __init__.py
   pocket_tts_raven.py
 ```
 
-The exact module split should follow the size of the implementation. Do not
-introduce the package until the first adapter would make the runner materially
-harder to test.
+`generate_voice.py` and `run_storyboard.py` must use the same provider,
+validation, fingerprint, and atomic-output code. The standalone command is a
+manual and diagnostic entry point, not a separate implementation.
+
+## Final Deliverable and Ownership Boundary
+
+The completed feature consists of four layers with explicit ownership:
+
+1. **This repository** owns the Python workflow, Raven adapter, setup command,
+   validation and safety policies, tests, version manifests, and notices.
+2. **A pinned Raven Git submodule** owns the native source, CLI/server, C API,
+   CMake build, model-preparation tools, and upstream notices.
+3. **The local installation cache** owns compiled binaries, native libraries,
+   downloaded and transformed models, and an installation manifest.
+4. **Each storyboard project** owns consented reference recordings, voice
+   provenance, dialogue definitions, generated dialogue WAVs, mixes, and final
+   clips. Derived Raven `.emb` and `.kv` files remain ignored caches.
+
+### Tracked repository contents
+
+The target tracked layout is:
+
+```text
+generate_voice.py
+run_storyboard.py
+storyboard_audio.py
+voice_providers/
+  __init__.py
+  pocket_tts_raven.py
+tools/
+  setup_raven.py
+vendor/
+  pocket-tts-raven/          # pinned Git submodule, source only
+tests/
+  test_storyboard_audio.py
+  test_pocket_tts_raven.py
+THIRD_PARTY_NOTICES.md
+```
+
+The submodule approach is the selected source strategy because this repository
+already uses a pinned submodule for `vendor/visual-skills`. It preserves Raven's
+source history and notices without copying a partial C++ snapshot or depending
+on an undeclared sibling checkout. The submodule must point to reviewed revision
+`abd26158ab50f954616eaf42296b09c4856489d7` for the initial implementation.
+
+### Setup-time and generated contents
+
+The following must not be committed:
+
+- Pocket TTS ONNX weights and transformed model graphs.
+- ONNX Runtime binaries and other compiled native dependencies.
+- The `pocket-tts` executable, dynamic libraries, and CMake build tree.
+- Raven `.emb` and `.kv` voice caches.
+- Temporary WAVs, setup logs, and native process logs.
+- Personal voice recordings unless deliberately managed as private project
+  assets with documented consent and repository-access controls.
+
+Generated dialogue and final mixes are project artifacts. A project may choose
+to version approved production audio, but intermediate files and Raven caches
+remain ignored by default.
+
+### Local installation layout
+
+On macOS, setup should install into the user cache rather than the repository:
+
+```text
+~/Library/Caches/ai-video-generator/pocket-tts-raven/
+  abd26158/
+    bin/
+      pocket-tts
+      libonnxruntime.dylib
+    models/
+    manifest.json
+```
+
+The manifest records the full Raven revision, executable and model hashes,
+ONNX Runtime version, dependency pins, platform, architecture, build options,
+and model-terms acceptance timestamp. Later platforms should use their normal
+per-user cache location while preserving the same logical layout.
+
+### Final user workflow
+
+Setup is explicit and separate from normal storyboard execution:
+
+```bash
+git submodule update --init --recursive
+python3 tools/setup_raven.py --accept-model-terms
+python3 generate_voice.py --voice voices/character.wav \
+  --text "A short test line." --output dialogue.wav
+python3 run_storyboard.py --validate-dialogue
+python3 run_storyboard.py --voices-only
+python3 run_storyboard.py --audio-only
+```
+
+`tools/setup_raven.py` must not interpret a normal run as acceptance of model
+terms. It displays the model source, applicable license/prohibited-use notice,
+download and installed sizes, and requires `--accept-model-terms` before model
+download or transformation.
+
+The setup command then:
+
+1. Verifies the supported platform and native prerequisites.
+2. Verifies the Raven submodule revision and source cleanliness.
+3. Builds Raven and its pinned dependencies in a temporary build directory.
+4. Runs Raven's hash-verified model preparation only after explicit acceptance.
+5. Installs binaries and models atomically into the versioned user cache.
+6. Writes the installation manifest and runs a non-cloning health check.
+
+Normal synthesis never invokes CMake, downloads models, or accepts licenses
+implicitly. If installation is absent or incompatible, it fails with the exact
+setup command needed. `POCKET_TTS_RAVEN_BIN`, `POCKET_TTS_RAVEN_MODELS`, and
+`POCKET_TTS_RAVEN_BASE_URL` remain supported development overrides.
 
 ## Proposed Storyboard Configuration
 
@@ -286,10 +401,10 @@ registry or its referenced provenance file remains the source of truth.
 
 ### Source and build
 
-For the initial local proof, build from the pinned sibling Raven checkout. For
-repeatable project use, either vendor a reviewed minimal snapshot or maintain a
-separate versioned binary/tool package. Never depend silently on an arbitrary
-sibling checkout or Raven's moving main branch.
+Phase 0 built from the pinned sibling Raven checkout. Production setup will use
+the pinned `vendor/pocket-tts-raven` Git submodule and install compiled outputs
+into the versioned per-user cache described above. It must never depend on an
+arbitrary sibling checkout or Raven's moving main branch.
 
 Build example for the smoke test:
 
@@ -302,7 +417,10 @@ cmake --build .build -j
 
 The implementation must record exact source and model revisions. CMake network
 fetches must remain hash-pinned, and a release package must include all required
-third-party notices.
+third-party notices. The setup tool must preserve Phase 0's workaround for the
+upstream CMake combination of a raw `dr_libs` commit and `GIT_SHALLOW TRUE` by
+fetching that exact commit and passing it through CMake's
+`FETCHCONTENT_SOURCE_DIR_DR_LIBS` override.
 
 ### Server management
 
@@ -431,6 +549,10 @@ mistake it for a genuine recording.
 
 ### Phase 0: Reproducible macOS smoke test
 
+Implementation: [harness](../experiments/pocket-tts-raven-phase0/README.md) and
+[results](../experiments/pocket-tts-raven-phase0/RESULTS.md). Completed on
+2026-09-08; automated checks and manual listening review both pass.
+
 - Confirm `uv` and the Apple C++ toolchain are available.
 - Check out the pinned Raven revision and verify a clean source tree.
 - Build the unmodified CLI and prepare the hash-verified int8 models.
@@ -443,8 +565,16 @@ mistake it for a genuine recording.
 Exit criterion: one consented voice produces an intelligible 24 kHz mono WAV on
 macOS arm64 twice, with the second run using valid voice caches.
 
-### Phase 1: Provider contract and offline tests
+### Phase 1: Provider contract and offline tests (complete)
 
+Implemented on 2026-09-08 in `storyboard_audio.py`, `voice_providers/`,
+`tools/setup_raven.py`, and `tests/`. The offline test suite and both existing
+storyboards pass without a Raven installation or OpenRouter key.
+
+- Add the pinned Raven source submodule and required third-party notices.
+- Define the local installation manifest and cache-location contract.
+- Add the offline validation mode for `tools/setup_raven.py`; model download and
+  native compilation remain a later executable step.
 - Add the structured voice/dialogue schema from the general voice plan.
 - Implement pure validation and canonical synthesis fingerprints.
 - Define structured local-provider failures such as runtime missing, model
@@ -458,17 +588,31 @@ model download or OpenRouter key.
 
 ### Phase 2: Managed Raven provider MVP
 
+Completed on 2026-09-08. The pinned runtime now installs into the versioned user
+cache after an isolated build, hash-verified model preparation, relocatability
+fixup, staged health check, and atomic publication. A real macOS arm64 Raven
+integration test synthesized a consented project-owned reference through one
+managed server; the second batch reused the canonical PCM16 WAV and sidecar.
+
+- Complete `tools/setup_raven.py` for explicit model-terms acceptance, pinned
+  build/model preparation, atomic installation, and health verification.
 - Implement child-process startup, loopback port selection, `/health` polling,
   bounded shutdown, and log capture.
 - Implement the OpenAI-compatible speech request with standard-library HTTP.
 - Stage references into Raven's writable voice directory by stable voice ID.
 - Generate `.part` WAV files, validate them, and atomically publish them with
   complete JSON sidecars.
+- Add `generate_voice.py` as a standalone entry point over the same provider.
 - Add `--voices-only`, `--force-audio`, and `--shots` behavior.
 - Reuse one server across the selected batch.
 
 Exit criterion: changing one line regenerates only that line; changing a voice
 or synthesis setting invalidates all and only its dependent lines.
+
+Implemented coverage includes provider lifecycle and loopback enforcement,
+reference staging with native-cache invalidation, process-profile compatibility,
+float32-to-PCM16 normalization, atomic WAV/sidecar publication, selective cache
+reuse, `generate_voice.py`, and runner `--voices-only`/`--force-audio` support.
 
 ### Phase 3: Quality hardening
 
@@ -496,8 +640,6 @@ shots, and rerolling visuals does not regenerate unchanged speech.
 
 ### Phase 5: Packaging and optional FFI
 
-- Decide whether Raven remains a developer-installed tool or becomes a pinned
-  project package.
 - Complete the model-license and distribution review before publishing assets.
 - Add signed/checksummed binary manifests and third-party notices if binaries
   are distributed.
@@ -563,32 +705,18 @@ first-audio latency, total generation time, real-time factor, and peak memory.
 ## Open Decisions
 
 1. Which consented reference voices will be used for the first acceptance set?
-2. Should Raven live as a separately installed tool or as a vendored source and
-   build target in this repository?
-3. Where should prepared models live, and should the runner ever manage their
-   download?
-4. Should normalized reference derivatives be project assets or generated
+2. Should normalized reference derivatives be project assets or generated
    cache entries?
-5. Is server mode's WAV response sufficient for all required error details, or
+3. Is server mode's WAV response sufficient for all required error details, or
    should a small upstream endpoint extension expose the synthesis profile and
    timings?
-6. Which synthesis profile wins per character: upstream defaults, the
+4. Which synthesis profile wins per character: upstream defaults, the
    Guten-Speak profile, or a new fixed compromise?
-7. What disclosure text and consent evidence are required for released films?
+5. What disclosure text and consent evidence are required for released films?
 
-## Recommended First Deliverable
+## Recommended Next Deliverable
 
-Do not begin by changing `run_storyboard.py`. Create a reproducible Phase 0
-proof script or documented command sequence outside the production runner that:
-
-1. Builds pinned Raven on macOS arm64.
-2. Prepares locally obtained, hash-verified models.
-3. Enrolls one project-owned reference WAV.
-4. Generates one representative storyboard line twice.
-5. Validates and reports both outputs and cache behavior.
-
-That result is the cheapest check of the controlling hypothesis: the existing
-Raven runtime can preserve a useful character identity on this machine without
-the Flutter application. If it fails on quality, licensing, or build
-reproducibility, stop before adding a provider abstraction to the storyboard
-runner.
+Phases 0 through 2 are complete. The next deliverable is Phase 3 quality
+hardening: freeze the production profile after listening comparisons, add text
+normalization and duration bounds, classify native failures, and exercise
+cancellation and interrupted-run recovery.
