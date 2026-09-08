@@ -71,6 +71,13 @@ To actually create the video clips in the storyboard you use the
 `run_storyboard.py` script that reads `storyboard.json` and produces
 `images/` and then `clips/` (next section).
 
+**Example:**
+
+```bash
+python3 run_storyboard.py --video-model 'minimax/hailuo-3' --video-resolution 2K \
+                          --shots shot-01 --storyboard ./The-Repairman/storyboard.json
+```
+
 
 ## Single clip: `generate_video.py`
 
