@@ -10,7 +10,7 @@ Both use **only the Python standard library** — no packages to install (Python
 ## Setup
 
 ```bash
-git clone --recurse-submodules https://github.com/etnt/generate-video.git
+git clone --recurse-submodules https://github.com/etnt/openrouter-video-generator.git
 cd generate-video
 export OPENROUTER_API_KEY=sk-or-v1-...   # https://openrouter.ai/settings/keys
 ```
@@ -141,3 +141,18 @@ A failed shot does not abort the run: the remaining shots are still processed, a
 - Values outside these ranges are warned about, but still sent
 
 Other models (e.g. `bytedance/seedance-2.0`) have their own supported ranges and pricing — check the model's page on [openrouter.ai](https://openrouter.ai/models?category=video) before use.
+
+## Acknowledgment
+
+The `video` and `image` prompt-craft skills vendored in `vendor/visual-skills`
+(and exposed as Cline skills via the symlinks in `.cline/skills/`) are
+**[Visual Skills](https://github.com/smixs/visual-skills)** by
+**Serge Shima** — [sergeshima.com](https://sergeshima.com) ·
+[aimasters.me](https://aimasters.me) · [t.me/aimastersme](https://t.me/aimastersme) —
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+Their cinematic dramaturgy (distilled from Walter Murch, Akira Kurosawa,
+David Fincher, Steven Spielberg and others) and their exact model prompt
+syntax (Seedance, Kling, Veo, Nano Banana, GPT Image) underpin the prompt
+standards used by this project's storyboard pipeline. The skills are used
+unmodified, pinned via git submodule; see `vendor/visual-skills/NOTICE`.
