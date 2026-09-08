@@ -14,7 +14,9 @@ They are **model-agnostic** — pass any OpenRouter video model slug with `-m`
   start images via the OpenRouter Image API, then renders every shot's clip by
   invoking `generate_video.py`. See `The-Repairman/storyboard.json` for a working example.
 
-Both use **only the Python standard library** — no packages to install (Python 3.10+).
+The Python code uses **only the standard library** (Python 3.10+). Managed
+voice production additionally uses the local Raven executable and requires
+`ffmpeg` plus `ffprobe` for shot mixing and final muxing.
 
 ## Setup
 
@@ -67,7 +69,16 @@ At any point you can audit the result at zero cost with a table read-through:
 python3 run_storyboard.py --play
 ```
 
-Storyboards with structured local voices can also run the offline validation
+## Local voice and shot audio
+
+Managed voices use the pinned Pocket TTS Raven submodule to synthesize speech
+locally. Only use a reference voice you own or have explicit permission to use,
+record that basis in `consent`, and do not present synthetic speech as a genuine
+recording.
+
+Install FFmpeg first (`brew install ffmpeg` on macOS). Storyboards with
+structured local voices can then run the offline validation gate. It reads only
+local JSON, prompts, and reference audio:
 gate. It reads only local JSON, prompts, and reference audio:
 
 ```bash
@@ -100,6 +111,97 @@ python3 run_storyboard.py --storyboard ./Project/storyboard.json --voices-only
 python3 run_storyboard.py --storyboard ./Project/storyboard.json \
   --voices-only --shots shot-02,shot-03 --force-audio
 ```
+
+### Storyboard voice configuration
+
+Declare each reusable voice under `project.voices`, then assign structured
+dialogue and explicit raw, mix, and final paths to managed shots:
+
+```json
+{
+  "project": {
+    "voices": {
+      "character": {
+        "provider": "pocket_tts_raven",
+        "voice_id": "character-v1",
+        "reference_audio": "Project/voices/character.wav",
+        "consent": { "basis": "recorded by and used with permission of ..." }
+      }
+    }
+  },
+  "shots": [
+    {
+      "id": "shot-01",
+      "dialogue": [
+        {
+          "id": "shot-01-line-01",
+          "character": "character",
+          "text": "The exact line found in the video prompt.",
+          "start_seconds": 0.75,
+          "output_file": "Project/audio/dialogue/shot-01-line-01.wav"
+        }
+      ],
+      "audio": {
+        "mode": "postproduction",
+        "mix_file": "Project/audio/mixes/shot-01.wav",
+        "output_file": "Project/clips/final/shot-01.mp4"
+      },
+      "video": {
+        "audio": false,
+        "duration": 5,
+        "output_file": "Project/clips/raw/shot-01.mp4"
+      }
+    }
+  ]
+}
+```
+
+The dialogue text must appear verbatim in the shot's video prompt. Dialogue is
+placed at `start_seconds` without time stretching; lines cannot overlap unless
+`audio.allow_overlap` is explicitly enabled, and the final line must leave a
+0.25-second tail. An optional `audio.ambience_file` can be mixed beneath the
+dialogue.
+
+### Voice and audio workflow
+
+```bash
+# 1. Validate schema, references, prompt parity, timing, and paths offline
+python3 run_storyboard.py --storyboard ./Project/storyboard.json --validate-dialogue
+
+# 2. Generate/reuse individual dialogue WAVs only
+python3 run_storyboard.py --storyboard ./Project/storyboard.json --voices-only
+
+# 3. Generate dialogue and build exact-duration shot mixes, but no video
+python3 run_storyboard.py --storyboard ./Project/storyboard.json --audio-only
+
+# 4. Render raw visual clips without touching speech or mixes
+python3 run_storyboard.py --storyboard ./Project/storyboard.json --clips-only
+
+# 5. Rebuild/reuse mixes and mux existing raw clips into final voiced clips
+python3 run_storyboard.py --storyboard ./Project/storyboard.json --mix-audio
+```
+
+A normal run performs the whole managed pipeline: validate, synthesize/reuse
+dialogue, build/reuse shot mixes, generate images and silent raw clips, then mux
+the final voiced clips. `--audio-only` and `--mix-audio` need no OpenRouter API
+key. Use `--shots` with any stage to limit work, and `--force-audio` to force
+dialogue resynthesis. Downstream mixes and clips are still reused when their
+content fingerprints match.
+
+Generated media is intentionally separated:
+
+```text
+Project/
+  audio/dialogue/    # one PCM16 WAV and JSON sidecar per line
+  audio/mixes/       # exact-duration 48 kHz stereo WAV and mix sidecar per shot
+  clips/raw/         # silent visual generations; safe to reroll independently
+  clips/final/       # raw video plus deterministic AAC shot audio
+```
+
+Every mix and final clip has a fingerprint sidecar. Reuse requires matching
+inputs and a successful `ffprobe` stream/duration check, so interrupted or
+corrupt artifacts are rebuilt. `--create-deck` shows each line's character,
+voice ID, start time, dialogue cache state, playable mix, and final-clip status.
 
 Generate a blinded quality/performance comparison between Raven's upstream
 profile and the four-step production candidate with one or more explicitly
@@ -187,13 +289,16 @@ next to each generated clip.
 
 For every shot in the storyboard it:
 
-1. Ensures the reference anchor images exist (character/set sheets); if missing,
+1. Validates and synthesizes/reuses structured dialogue for managed-voice shots,
+  then builds exact-duration audio mixes.
+2. Ensures the reference anchor images exist (character/set sheets); if missing,
    generates them via the OpenRouter Image API from their prompts.
-2. Ensures the shot's start image exists; if missing, generates it with the
+3. Ensures the shot's start image exists; if missing, generates it with the
    shot's image prompt plus any configured reference images (identity locking)
    passed as `input_references`.
-3. Renders the shot's clip by invoking `generate_video.py` with the shot's
-   video prompt and parameters.
+4. Renders each managed shot's silent raw clip by invoking `generate_video.py`,
+  then muxes its deterministic mix into the final clip. Native-audio shots keep
+  their existing direct-render behavior.
 
 Existing images and clips are kept — re-running only fills in what's missing.
 
@@ -202,6 +307,9 @@ python3 run_storyboard.py --dry-run                     # preview, zero cost
 python3 run_storyboard.py --play                        # table read-through of the storyboard, zero cost
 python3 run_storyboard.py --validate-dialogue           # offline voice/dialogue validation
 python3 run_storyboard.py --voices-only                 # generate/reuse managed dialogue audio
+python3 run_storyboard.py --audio-only                  # dialogue + exact-duration mixes, no video
+python3 run_storyboard.py --clips-only                  # raw visual clips only
+python3 run_storyboard.py --mix-audio                   # mix + mux existing raw clips
 python3 run_storyboard.py --refs-only                   # only reference anchors
 python3 run_storyboard.py --images-only                 # anchors + start stills, no clips
 python3 run_storyboard.py                               # anchors + stills + clips
@@ -226,6 +334,9 @@ the standard layout). Override with `--base-dir`.
 | `--play`                     | Print a shot-by-shot read-through (synopsis, dialogue, audio cues) and exit; nothing is generated, no API key needed |
 | `--validate-dialogue`        | Validate local voice/dialogue schema, files, prompt parity, timing, and paths; no API key or Raven runtime needed |
 | `--voices-only`              | Generate or reuse selected managed dialogue WAVs; no OpenRouter API key needed |
+| `--audio-only`               | Generate/reuse dialogue and build exact-duration shot mixes; no OpenRouter API key needed |
+| `--clips-only`               | Render raw visual clips without generating or mixing managed speech |
+| `--mix-audio`                | Build/reuse mixes and mux existing raw clips into final clips; no OpenRouter API key needed |
 | `--force-audio`              | Regenerate selected dialogue WAVs even when their sidecars match |
 | `--force-images`             | Regenerate anchors and start images even if they exist |
 | `--image-model SLUG`         | Override the image model for anchors and start images |
