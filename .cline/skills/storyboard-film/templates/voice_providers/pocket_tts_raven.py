@@ -33,7 +33,15 @@ from voice_providers import VoiceRequest, VoiceResult
 
 
 RAVEN_REVISION = "abd26158ab50f954616eaf42296b09c4856489d7"
-INSTALLATION_SCHEMA_VERSION = 1
+INSTALLATION_SCHEMA_VERSION = 2
+DR_LIBS_REVISION = "cd99e2cca5ccb48f8d000f1cd844424dcdbbaf59"
+SENTENCEPIECE_VERSION = "v0.2.1"
+ONNX_RUNTIME_VERSION = "1.23.2"
+MODEL_REPOSITORY = "KevinAHM/pocket-tts-onnx"
+MODEL_BUNDLE = "onnx/english_2026-04"
+MODEL_BASE = "kyutai/pocket-tts"
+MODEL_LICENSE = "CC-BY-4.0"
+MODEL_IDENTITY = "content-addressed inputs pinned by tools/prepare_models.sh"
 SETUP_COMMAND = "python3 tools/setup_raven.py --accept-model-terms"
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
@@ -403,6 +411,76 @@ def _manifest_path(root: Path, value: object, field: str) -> Path:
     return path
 
 
+def _verify_artifacts(
+    root: Path,
+    value: object,
+    *,
+    skipped_roles: set[str],
+) -> str:
+    if not isinstance(value, list) or not value:
+        raise _failure(AudioErrorCode.MODEL_INVALID, "manifest.artifacts", "must be a non-empty list")
+    declared: set[str] = set()
+    model_artifacts: list[tuple[str, str]] = []
+    valid_roles = {"executable", "runtime-library", "model", "notice"}
+    for index, entry in enumerate(value):
+        field = f"manifest.artifacts[{index}]"
+        if not isinstance(entry, dict):
+            raise _failure(AudioErrorCode.MODEL_INVALID, field, "must be an object")
+        relative = entry.get("path")
+        role = entry.get("role")
+        size = entry.get("size")
+        digest = entry.get("sha256")
+        path = _manifest_path(root, relative, f"{field}.path")
+        if relative == "manifest.json" or relative in declared:
+            raise _failure(AudioErrorCode.MODEL_INVALID, f"{field}.path", "must be unique and exclude manifest.json")
+        if role not in valid_roles:
+            raise _failure(AudioErrorCode.MODEL_INVALID, f"{field}.role", f"must be one of {sorted(valid_roles)}")
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            raise _failure(AudioErrorCode.MODEL_INVALID, f"{field}.size", "must be a non-negative integer")
+        if not isinstance(digest, str) or not SHA256_PATTERN.fullmatch(digest):
+            raise _failure(AudioErrorCode.MODEL_INVALID, f"{field}.sha256", "must be a lowercase SHA-256 digest")
+        declared.add(relative)
+        if role == "model":
+            if not relative.startswith("models/"):
+                raise _failure(AudioErrorCode.MODEL_INVALID, f"{field}.path", "model artifacts must be under models/")
+            model_artifacts.append((relative.removeprefix("models/"), digest))
+        if role in skipped_roles:
+            continue
+        error_code = AudioErrorCode.MODEL_INVALID if role == "model" else AudioErrorCode.RUNTIME_MISSING
+        if not path.is_file() or path.stat().st_size != size or _sha256_file(path) != digest:
+            raise _failure(
+                error_code,
+                str(path),
+                f"Raven {role} does not match its manifest. Run: {SETUP_COMMAND}",
+            )
+
+    installed = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.is_file() and path.name != "manifest.json"
+    }
+    if installed != declared:
+        missing = sorted(declared - installed)
+        unexpected = sorted(installed - declared)
+        detail = []
+        if missing:
+            detail.append(f"missing: {', '.join(missing)}")
+        if unexpected:
+            detail.append(f"unexpected: {', '.join(unexpected)}")
+        raise _failure(
+            AudioErrorCode.MODEL_INVALID,
+            "manifest.artifacts",
+            "installation contents differ from the closed artifact inventory (" + "; ".join(detail) + ")",
+        )
+    aggregate = hashlib.sha256()
+    for relative, digest in sorted(model_artifacts):
+        aggregate.update(relative.encode("utf-8"))
+        aggregate.update(b"\0")
+        aggregate.update(digest.encode("ascii"))
+        aggregate.update(b"\n")
+    return aggregate.hexdigest()
+
+
 def load_raven_installation(
     *,
     cache_root: Path | None = None,
@@ -437,6 +515,9 @@ def load_raven_installation(
         "model_manifest_sha256",
         "model_terms_accepted_at",
         "dependencies",
+        "distribution",
+        "model_source",
+        "artifacts",
     }
     missing = sorted(required - set(manifest))
     if missing:
@@ -470,6 +551,49 @@ def load_raven_installation(
 
     executable_override = environment.get("POCKET_TTS_RAVEN_BIN")
     models_override = environment.get("POCKET_TTS_RAVEN_MODELS")
+    skipped_roles = set()
+    if executable_override:
+        skipped_roles.update(("executable", "runtime-library"))
+    if models_override:
+        skipped_roles.add("model")
+    artifact_model_hash = _verify_artifacts(
+        root, manifest["artifacts"], skipped_roles=skipped_roles
+    )
+
+    distribution = manifest["distribution"]
+    if not isinstance(distribution, dict) \
+            or distribution.get("policy") != "local-build-only" \
+            or distribution.get("publisher_signature", object()) is not None:
+        raise _failure(
+            AudioErrorCode.MODEL_INVALID,
+            "manifest.distribution",
+            "must declare local-build-only policy and no publisher signature",
+        )
+    expected_dependencies = {
+        "dr_libs": DR_LIBS_REVISION,
+        "sentencepiece": SENTENCEPIECE_VERSION,
+        "onnx_runtime": ONNX_RUNTIME_VERSION,
+    }
+    if manifest["dependencies"] != expected_dependencies:
+        raise _failure(
+            AudioErrorCode.MODEL_INVALID,
+            "manifest.dependencies",
+            f"expected pinned dependencies {expected_dependencies!r}",
+        )
+    model_source = manifest["model_source"]
+    expected_model_source = {
+        "repository": MODEL_REPOSITORY,
+        "bundle": MODEL_BUNDLE,
+        "base_model": MODEL_BASE,
+        "license": MODEL_LICENSE,
+        "identity": MODEL_IDENTITY,
+    }
+    if model_source != expected_model_source:
+        raise _failure(
+            AudioErrorCode.MODEL_INVALID,
+            "manifest.model_source",
+            f"expected pinned model source {expected_model_source!r}",
+        )
     executable = (
         Path(executable_override).expanduser().resolve()
         if executable_override
@@ -509,13 +633,19 @@ def load_raven_installation(
             "manifest.model_manifest_sha256",
             "must be a lowercase SHA-256 digest",
         )
+    if not models_override and artifact_model_hash != model_hash:
+        raise _failure(
+            AudioErrorCode.MODEL_INVALID,
+            str(models),
+            f"Raven model files do not match their manifest. Run: {SETUP_COMMAND}",
+        )
 
     onnx_version = manifest["onnx_runtime_version"]
-    if not isinstance(onnx_version, str) or not onnx_version:
+    if onnx_version != ONNX_RUNTIME_VERSION:
         raise _failure(
             AudioErrorCode.MODEL_INVALID,
             "manifest.onnx_runtime_version",
-            "must be a non-empty string",
+            f"expected {ONNX_RUNTIME_VERSION}, got {onnx_version!r}",
         )
 
     return RavenInstallation(

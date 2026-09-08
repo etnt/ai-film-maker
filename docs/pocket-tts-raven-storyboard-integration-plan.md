@@ -686,13 +686,22 @@ shots, and rerolling visuals does not regenerate unchanged speech.
 
 ### Phase 5: Packaging and optional FFI
 
-- Complete the model-license and distribution review before publishing assets.
-- Add signed/checksummed binary manifests and third-party notices if binaries
-  are distributed.
-- Benchmark direct `ctypes` against the server adapter.
-- Adopt FFI only if measured benefit outweighs reduced crash isolation and
-  additional packaging/test cost.
-- Add Linux and Windows build validation only after macOS is stable.
+- [x] Complete the model-license and distribution review before publishing
+  assets.
+- [x] Publish a schema-v2 local installation manifest with a closed SHA-256
+  inventory of executables, runtime libraries, model files, and notices.
+- [x] Record that checksums are not publisher signatures and keep binary/model
+  distribution blocked until a signing and release review is complete.
+- [x] Benchmark direct `ctypes` against the server adapter.
+- [x] Retain the server adapter: FFI was about 3.8% slower for median warm
+  wall-clock synthesis and its small startup gain does not justify reduced
+  crash isolation or additional packaging.
+- [x] Declare macOS arm64 as the only currently supported platform; Linux and
+  Windows remain future validation targets.
+
+The engineering compliance decision is recorded in
+`docs/pocket-tts-raven-distribution-review.md`. The benchmark method and results
+are recorded in `docs/pocket-tts-raven-adapter-benchmark.md`.
 
 Exit criterion: installation is documented and reproducible on every supported
 platform, with no undeclared sibling-repository or dynamic-library dependency.

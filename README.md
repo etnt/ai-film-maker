@@ -98,9 +98,17 @@ python3 tools/setup_raven.py --check-installation
 
 The installer builds in isolation and publishes a versioned installation under
 `~/Library/Caches/ai-video-generator/pocket-tts-raven/` only after a successful
-server health check. Normal storyboard runs never build or download models.
+server health check. Its schema-v2 manifest verifies every executable, runtime
+library, model, and bundled notice by path, size, and SHA-256. Normal storyboard
+runs never build or download models.
 The accepted production profile defaults to int8 weights, temperature `0.20`,
 four solver steps, automatic threads, and comma softening.
+
+The Raven setup is currently supported on macOS arm64. Model weights,
+transformed ONNX files, prebuilt native binaries, and voice references are not
+distributed by this repository. See
+`docs/pocket-tts-raven-distribution-review.md` for model attribution, consent
+requirements, and the release gate.
 
 Generate one line directly, or synthesize all selected storyboard dialogue:
 
@@ -214,6 +222,19 @@ python3 tools/compare_raven_profiles.py \
 
 Open `experiments/raven-profile-comparison/index.html` for the listening review;
 leave `profile-key.json` unopened until scoring is complete.
+
+The persistent HTTP adapter remains the production default after comparison
+with Raven's optional C ABI. To reproduce the server baseline or compare an
+out-of-tree shared-library build, run:
+
+```bash
+python3 tools/benchmark_raven_adapters.py \
+  --voice ./Project/voices/character.wav \
+  --ffi-library /path/to/libpocket_tts.dylib
+```
+
+See `docs/pocket-tts-raven-adapter-benchmark.md` for the measured result and why
+direct FFI remains benchmark-only.
 
 To actually create the video clips in the storyboard you use the
 `run_storyboard.py` script that reads `storyboard.json` and produces

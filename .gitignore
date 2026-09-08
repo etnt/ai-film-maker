@@ -1,3 +1,4 @@
 __pycache__/
 *.pyc
 **/voices/.raven-cache/
+/experiments/raven-adapter-benchmark/

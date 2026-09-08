@@ -21,19 +21,25 @@ sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from storyboard_audio import StoryboardAudioError  # noqa: E402
 from voice_providers.pocket_tts_raven import (  # noqa: E402
+    DR_LIBS_REVISION,
     INSTALLATION_SCHEMA_VERSION,
+    MODEL_BASE,
+    MODEL_BUNDLE,
+    MODEL_IDENTITY,
+    MODEL_LICENSE,
+    MODEL_REPOSITORY,
+    ONNX_RUNTIME_VERSION,
     PocketTtsRavenProvider,
     RAVEN_REVISION,
     RavenInstallation,
+    SENTENCEPIECE_VERSION,
     default_cache_root,
     installation_directory,
     load_raven_installation,
 )
 
 
-DR_LIBS_REVISION = "cd99e2cca5ccb48f8d000f1cd844424dcdbbaf59"
 DR_LIBS_REPOSITORY = "https://github.com/mackron/dr_libs.git"
-ONNX_RUNTIME_VERSION = "1.23.2"
 
 
 class SetupPreflightError(Exception):
@@ -146,6 +152,31 @@ def model_manifest_sha256(models: Path) -> str:
     return aggregate.hexdigest()
 
 
+def artifact_inventory(root: Path) -> list[dict[str, object]]:
+    artifacts = []
+    for path in sorted(entry for entry in root.rglob("*") if entry.is_file()):
+        relative = path.relative_to(root).as_posix()
+        if relative == "manifest.json":
+            continue
+        if relative == "bin/pocket-tts":
+            role = "executable"
+        elif relative.startswith("bin/"):
+            role = "runtime-library"
+        elif relative.startswith("models/"):
+            role = "model"
+        elif relative.startswith("licenses/"):
+            role = "notice"
+        else:
+            raise SetupPreflightError(f"unclassified installation artifact: {relative}")
+        artifacts.append({
+            "path": relative,
+            "role": role,
+            "size": path.stat().st_size,
+            "sha256": sha256_file(path),
+        })
+    return artifacts
+
+
 def copy_source(source: Path, destination: Path) -> None:
     shutil.copytree(
         source,
@@ -229,6 +260,17 @@ def publish_installation(source: Path, cache_root: Path) -> Path:
             log_path=log_path,
         )
         shutil.move(str(source_copy / "models"), str(staging / "models"))
+        licenses = staging / "licenses"
+        licenses.mkdir()
+        shutil.copy2(source_copy / "LICENSE", licenses / "pocket-tts-raven-LICENSE.txt")
+        shutil.copy2(
+            source_copy / "THIRD_PARTY_NOTICES.md",
+            licenses / "pocket-tts-raven-THIRD_PARTY_NOTICES.md",
+        )
+        shutil.copy2(
+            REPOSITORY_ROOT / "docs" / "pocket-tts-raven-distribution-review.md",
+            licenses / "ai-video-generator-distribution-review.md",
+        )
         model_hash = model_manifest_sha256(staging / "models")
         manifest = {
             "schema_version": INSTALLATION_SCHEMA_VERSION,
@@ -241,7 +283,23 @@ def publish_installation(source: Path, cache_root: Path) -> Path:
             "models": "models",
             "model_manifest_sha256": model_hash,
             "model_terms_accepted_at": datetime.now(timezone.utc).isoformat(),
-            "dependencies": {"dr_libs": DR_LIBS_REVISION},
+            "dependencies": {
+                "dr_libs": DR_LIBS_REVISION,
+                "sentencepiece": SENTENCEPIECE_VERSION,
+                "onnx_runtime": ONNX_RUNTIME_VERSION,
+            },
+            "distribution": {
+                "policy": "local-build-only",
+                "publisher_signature": None,
+            },
+            "model_source": {
+                "repository": MODEL_REPOSITORY,
+                "bundle": MODEL_BUNDLE,
+                "base_model": MODEL_BASE,
+                "license": MODEL_LICENSE,
+                "identity": MODEL_IDENTITY,
+            },
+            "artifacts": artifact_inventory(staging),
         }
         (staging / "manifest.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",

@@ -11,6 +11,13 @@ from unittest import mock
 
 from storyboard_audio import AudioErrorCode, StoryboardAudioError
 from voice_providers.pocket_tts_raven import (
+    DR_LIBS_REVISION,
+    INSTALLATION_SCHEMA_VERSION,
+    MODEL_BASE,
+    MODEL_BUNDLE,
+    MODEL_IDENTITY,
+    MODEL_LICENSE,
+    MODEL_REPOSITORY,
     PocketTtsRavenProvider,
     RAVEN_REVISION,
     RavenInstallation,
@@ -35,6 +42,27 @@ def write_pcm16_wav(path: Path, amplitude: int) -> None:
         output.setframerate(24_000)
         samples = [0] * 240 + [amplitude] * 2_400 + [0] * 240
         output.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+
+
+def model_manifest_sha256(models: Path) -> str:
+    aggregate = hashlib.sha256()
+    for path in sorted(entry for entry in models.rglob("*") if entry.is_file()):
+        relative = path.relative_to(models).as_posix()
+        aggregate.update(relative.encode("utf-8"))
+        aggregate.update(b"\0")
+        aggregate.update(hashlib.sha256(path.read_bytes()).hexdigest().encode("ascii"))
+        aggregate.update(b"\n")
+    return aggregate.hexdigest()
+
+
+def artifact_entry(root: Path, relative: str, role: str) -> dict[str, object]:
+    path = root / relative
+    return {
+        "path": relative,
+        "role": role,
+        "size": path.stat().st_size,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
 
 
 class FakeRavenHandler(http.server.BaseHTTPRequestHandler):
@@ -86,8 +114,13 @@ class RavenInstallationTests(unittest.TestCase):
         self.executable = self.installation / "bin" / "pocket-tts"
         self.executable.write_bytes(b"test executable")
         self.executable.chmod(0o755)
+        (self.installation / "bin" / "runtime.dylib").write_bytes(b"runtime")
+        (self.installation / "models" / "tokenizer.model").write_bytes(b"tokenizer")
+        (self.installation / "models" / "bos_before_voice.npy").write_bytes(b"bos")
+        (self.installation / "models" / "model.onnx").write_bytes(b"model")
+        self.model_hash = model_manifest_sha256(self.installation / "models")
         self.manifest = {
-            "schema_version": 1,
+            "schema_version": INSTALLATION_SCHEMA_VERSION,
             "raven_revision": RAVEN_REVISION,
             "platform": "test-platform",
             "architecture": "test-architecture",
@@ -95,9 +128,31 @@ class RavenInstallationTests(unittest.TestCase):
             "executable": "bin/pocket-tts",
             "executable_sha256": hashlib.sha256(b"test executable").hexdigest(),
             "models": "models",
-            "model_manifest_sha256": "a" * 64,
+            "model_manifest_sha256": self.model_hash,
             "model_terms_accepted_at": "2026-09-08T12:00:00Z",
-            "dependencies": {"dr_libs": "pinned-revision"},
+            "dependencies": {
+                "dr_libs": DR_LIBS_REVISION,
+                "sentencepiece": "v0.2.1",
+                "onnx_runtime": "1.23.2",
+            },
+            "distribution": {
+                "policy": "local-build-only",
+                "publisher_signature": None,
+            },
+            "model_source": {
+                "repository": MODEL_REPOSITORY,
+                "bundle": MODEL_BUNDLE,
+                "base_model": MODEL_BASE,
+                "license": MODEL_LICENSE,
+                "identity": MODEL_IDENTITY,
+            },
+            "artifacts": [
+                artifact_entry(self.installation, "bin/pocket-tts", "executable"),
+                artifact_entry(self.installation, "bin/runtime.dylib", "runtime-library"),
+                artifact_entry(self.installation, "models/bos_before_voice.npy", "model"),
+                artifact_entry(self.installation, "models/model.onnx", "model"),
+                artifact_entry(self.installation, "models/tokenizer.model", "model"),
+            ],
         }
         (self.installation / "manifest.json").write_text(
             json.dumps(self.manifest), encoding="utf-8"
@@ -117,7 +172,7 @@ class RavenInstallationTests(unittest.TestCase):
         self.assertEqual(result.executable, self.executable)
         self.assertEqual(result.models, self.installation / "models")
         self.assertEqual(result.raven_revision, RAVEN_REVISION)
-        self.assertEqual(result.model_manifest_sha256, "a" * 64)
+        self.assertEqual(result.model_manifest_sha256, self.model_hash)
 
     def test_rejects_executable_hash_mismatch(self) -> None:
         self.executable.write_bytes(b"changed")
@@ -133,6 +188,64 @@ class RavenInstallationTests(unittest.TestCase):
         self.assertEqual(
             raised.exception.issues[0].code, AudioErrorCode.RUNTIME_MISSING
         )
+
+    def test_rejects_model_hash_mismatch(self) -> None:
+        (self.installation / "models" / "model.onnx").write_bytes(b"changed")
+
+        with self.assertRaises(StoryboardAudioError) as raised:
+            load_raven_installation(
+                cache_root=self.cache_root,
+                environ={},
+                expected_platform="test-platform",
+                expected_architecture="test-architecture",
+            )
+
+        self.assertEqual(raised.exception.issues[0].code, AudioErrorCode.MODEL_INVALID)
+
+    def test_rejects_runtime_library_hash_mismatch(self) -> None:
+        (self.installation / "bin" / "runtime.dylib").write_bytes(b"changed")
+
+        with self.assertRaises(StoryboardAudioError) as raised:
+            load_raven_installation(
+                cache_root=self.cache_root,
+                environ={},
+                expected_platform="test-platform",
+                expected_architecture="test-architecture",
+            )
+
+        self.assertEqual(raised.exception.issues[0].code, AudioErrorCode.RUNTIME_MISSING)
+
+    def test_rejects_artifact_path_outside_installation(self) -> None:
+        self.manifest["artifacts"][0]["path"] = "../pocket-tts"
+        (self.installation / "manifest.json").write_text(
+            json.dumps(self.manifest), encoding="utf-8"
+        )
+
+        with self.assertRaises(StoryboardAudioError) as raised:
+            load_raven_installation(
+                cache_root=self.cache_root,
+                environ={},
+                expected_platform="test-platform",
+                expected_architecture="test-architecture",
+            )
+
+        self.assertEqual(raised.exception.issues[0].code, AudioErrorCode.MODEL_INVALID)
+
+    def test_rejects_unpinned_model_source(self) -> None:
+        self.manifest["model_source"]["repository"] = "someone/other-model"
+        (self.installation / "manifest.json").write_text(
+            json.dumps(self.manifest), encoding="utf-8"
+        )
+
+        with self.assertRaises(StoryboardAudioError) as raised:
+            load_raven_installation(
+                cache_root=self.cache_root,
+                environ={},
+                expected_platform="test-platform",
+                expected_architecture="test-architecture",
+            )
+
+        self.assertEqual(raised.exception.issues[0].code, AudioErrorCode.MODEL_INVALID)
 
     def test_reports_missing_installation_with_setup_command(self) -> None:
         (self.installation / "manifest.json").unlink()
