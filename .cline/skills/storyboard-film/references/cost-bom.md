@@ -1,16 +1,21 @@
 # Cost, time and model selection (BOM)
 
-## Default workhorse models (verified live 2026-09-07)
+## Default workhorse models (verified live 2026-09-08)
 
 | Stage | Model | Price (live SKU) | Constraints |
 |---|---|---|---|
-| Start images | `bytedance-seed/seedream-5-0-lite` | $0.035 flat / image (2K, any ratio) | 2K/4K tiers, 16:9 supported |
-| Video clips | `google/veo-3.1-lite` | $0.08/s @1080p w/ audio; $0.05/s @720p w/ audio; $0.03–0.05/s without | **4/6/8 s only**; 16:9, 9:16; first/last-frame i2v |
+| Start images | `openai/gpt-image-2` | ~$0.033 medium / ~$0.13 high | 16:9 and up to 16 input references; token-billed |
+| Video clips | `minimax/hailuo-3` | $0.13/s @2K | 5–15 s; six aspect ratios; first/last-frame i2v; native audio |
+| General audio | `openai/gpt-audio-mini` | Token-billed; verify live for the request modalities | Text/audio input and text/audio output; no voice cloning |
 
 Fall back / step up (see the repo's model-comparison docs for the full menu):
-draft in bulk → `bytedance/seedance-1-5-pro`; flagship quality →
-`google/veo-3.1` ($0.40/s w/ audio) or `minimax/hailuo-3` ($0.13/s @2K);
-per-image flagship → `openai/gpt-image-2` high ($0.13).
+draft in bulk → `bytedance/seedance-1-5-pro`; alternate flagship video →
+`google/veo-3.1` ($0.40/s w/ audio); lower-cost stills →
+`bytedance-seed/seedream-5-0-lite` ($0.035 flat).
+
+`openai/gpt-audio-mini` is the default for general OpenRouter audio tasks. It
+does not support voice cloning, so managed recurring-character dialogue stays
+on the configured provider; the bundled implementation is Pocket TTS Raven.
 
 **Prices drift. Always re-verify live before writing a BOM** (Stage 4 of the
 pipeline) and stamp the check date on the BOM.
@@ -18,8 +23,9 @@ pipeline) and stamp the check date on the BOM.
 ## Live verification commands
 
 ```bash
-curl -s https://openrouter.ai/api/v1/videos/models | jq '.data[] | select(.id=="google/veo-3.1-lite")'
-curl -s https://openrouter.ai/api/v1/images/models/bytedance-seed/seedream-5-0-lite/endpoints
+curl -s https://openrouter.ai/api/v1/videos/models | jq '.data[] | select(.id=="minimax/hailuo-3")'
+curl -s https://openrouter.ai/api/v1/images/models/openai/gpt-image-2/endpoints
+curl -s https://openrouter.ai/api/v1/models/openai/gpt-audio-mini/endpoints
 ```
 
 Check: `pricing_skus`, `supported_durations`, `supported_resolutions`,

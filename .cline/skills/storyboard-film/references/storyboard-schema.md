@@ -19,10 +19,10 @@ runner: `templates/run_storyboard.py`; offline audio contract:
     "characters": { "the_old_man": "...", "the_repairman": "..." }
   },
   "defaults": {
-    "image_model": "bytedance-seed/seedream-5-0-lite",
+    "image_model": "openai/gpt-image-2",
     "image_aspect_ratio": "16:9",
-    "video_model": "google/veo-3.1-lite",
-    "video_resolution": "1080p",
+    "video_model": "minimax/hailuo-3",
+    "video_resolution": "2K",
     "video_aspect_ratio": "16:9",
     "video_with_audio": true
   },
@@ -34,6 +34,10 @@ runner: `templates/run_storyboard.py`; offline audio contract:
   of the project directory) so `command` strings run from the repo root.
 - `characters` holds the canonical identity descriptions; copy them verbatim
   into every image prompt.
+- The default OpenRouter models are `openai/gpt-image-2` for stills,
+  `minimax/hailuo-3` for video, and `openai/gpt-audio-mini` for general audio
+  generation. Managed reference-conditioned character dialogue uses the
+  configured voice provider instead; the bundled provider is Pocket TTS Raven.
 - `voices` (optional) maps character keys to managed voice definitions. The
   initial local provider shape is:
   `{"provider": "pocket_tts_raven", "voice_id": "<filename-safe-id>",
@@ -44,7 +48,7 @@ runner: `templates/run_storyboard.py`; offline audio contract:
   `threads`, and `soften_commas`.
 - `reference_images` (optional but recommended) maps anchor keys to canonical
   identity/set images:
-  `"<key>": {"prompt_file", "output_file", "model", "aspect_ratio",
+  `"<key>": {"prompt_file", "output_file", "model", "quality", "aspect_ratio",
   "input_images": [{"image": "<path>"}]}` — anchors are generated first
   (before any shot image) and are themselves allowed to be derived
   image-to-image from an approved still via `input_images`. For every map
@@ -82,6 +86,7 @@ runner: `templates/run_storyboard.py`; offline audio contract:
     "prompt_file": "<project>/prompts/shot-01-image.txt",
     "output_file": "<project>/images/shot-01.png",
     "model": "<image model>",
+    "quality": "medium",
     "aspect_ratio": "16:9"
   },
   "video": {

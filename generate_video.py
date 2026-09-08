@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 generate_video.py — Generate a video clip via the OpenRouter video-generation API
-using the MiniMax Hailuo 3 model (default: minimax/hailuo-3-max), optionally
+using the MiniMax Hailuo 3 model (default: minimax/hailuo-3), optionally
 seeded with a start image (image-to-video) and driven by a text prompt read
 from a file.
 
@@ -29,8 +29,8 @@ Examples:
   # Just show the JSON payload that would be sent (nothing is submitted)
   python3 generate_video.py -i photo.png -f scene.txt --dry-run
 
-Model capabilities (minimax/hailuo-3-max):
-  * Resolutions: 480p, 768p            (price: $0.05/s at 480p, $0.08/s at 768p)
+Model capabilities (minimax/hailuo-3):
+    * Resolutions: 2K                    (price: $0.13/s)
   * Durations:   5 - 15 seconds
   * Aspect ratios: 21:9, 16:9, 4:3, 1:1, 3:4, 9:16
   * Image input: first frame and/or last frame (image-to-video)
@@ -51,13 +51,13 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_MODEL = "minimax/hailuo-3-max"
+DEFAULT_MODEL = "minimax/hailuo-3"
 
-# Documented capabilities of minimax/hailuo-3-max (used for friendly validation;
+# Documented capabilities of minimax/hailuo-3 (used for friendly validation;
 # values outside these ranges are only warned about, not rejected).
-H3_MAX_DURATIONS = (5, 15)                      # inclusive, integer seconds
-H3_MAX_RESOLUTIONS = ("480p", "768p")
-H3_MAX_ASPECT_RATIOS = ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+H3_DURATIONS = (5, 15)                      # inclusive, integer seconds
+H3_RESOLUTIONS = ("2K",)
+H3_ASPECT_RATIOS = ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
 
 ALLOWED_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 
@@ -280,17 +280,17 @@ def validate_payload_warnings(args: argparse.Namespace) -> None:
     if args.model != DEFAULT_MODEL:
         return  # capability warnings only apply to the default model
 
-    if args.duration is not None and not (H3_MAX_DURATIONS[0] <= args.duration <= H3_MAX_DURATIONS[1]):
-        print(f"WARNING: duration {args.duration}s is outside hailuo-3-max's "
-              f"supported {H3_MAX_DURATIONS[0]}-{H3_MAX_DURATIONS[1]}s range "
+    if args.duration is not None and not (H3_DURATIONS[0] <= args.duration <= H3_DURATIONS[1]):
+        print(f"WARNING: duration {args.duration}s is outside hailuo-3's "
+              f"supported {H3_DURATIONS[0]}-{H3_DURATIONS[1]}s range "
               f"(sending the request anyway).", file=sys.stderr)
-    if args.resolution is not None and args.resolution not in H3_MAX_RESOLUTIONS:
+    if args.resolution is not None and args.resolution not in H3_RESOLUTIONS:
         print(f"WARNING: resolution '{args.resolution}' is not one of "
-              f"{', '.join(H3_MAX_RESOLUTIONS)} for hailuo-3-max "
+              f"{', '.join(H3_RESOLUTIONS)} for hailuo-3 "
               f"(sending the request anyway).", file=sys.stderr)
-    if args.aspect_ratio is not None and args.aspect_ratio not in H3_MAX_ASPECT_RATIOS:
+    if args.aspect_ratio is not None and args.aspect_ratio not in H3_ASPECT_RATIOS:
         print(f"WARNING: aspect ratio '{args.aspect_ratio}' is not one of "
-              f"{', '.join(H3_MAX_ASPECT_RATIOS)} for hailuo-3-max "
+              f"{', '.join(H3_ASPECT_RATIOS)} for hailuo-3 "
               f"(sending the request anyway).", file=sys.stderr)
 
 
@@ -417,7 +417,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Generate a video clip with MiniMax Hailuo 3 (default: "
-            "minimax/hailuo-3-max) via the OpenRouter video-generation API, "
+            "minimax/hailuo-3) via the OpenRouter video-generation API, "
             "optionally using a start image (image-to-video) and a context "
             "text file as the prompt. The finished clip is downloaded to disk."
         ),
@@ -425,7 +425,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "examples:\n"
             "  python3 generate_video.py -i start.jpg -f context.txt\n"
             "  python3 generate_video.py -i start.jpg -f context.txt -o clip.mp4 "
-            "--duration 10 --resolution 768p --aspect-ratio 16:9\n"
+            "--duration 10 --resolution 2K --aspect-ratio 16:9\n"
             "  python3 generate_video.py --prompt 'a neon sign in the rain' --dry-run\n"
             "\n"
             "authentication:\n"
@@ -454,11 +454,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     gen = parser.add_argument_group("generation parameters (optional)")
     gen.add_argument("--duration", type=int, metavar="SEC",
-                     help="clip length in seconds (hailuo-3-max: 5-15)")
+                     help="clip length in seconds (hailuo-3: 5-15)")
     gen.add_argument("--resolution", metavar="RES",
-                     help="output resolution, e.g. 480p, 768p (hailuo-3-max supported)")
+                     help="output resolution (hailuo-3: 2K)")
     gen.add_argument("--aspect-ratio", metavar="RATIO",
-                     help="aspect ratio, e.g. 16:9, 9:16, 1:1 (hailuo-3-max supported)")
+                     help="aspect ratio, e.g. 16:9, 9:16, 1:1 (hailuo-3 supported)")
     gen.add_argument("--seed", type=int, metavar="N",
                      help="seed for (best-effort) deterministic generation")
     gen.add_argument("--no-audio", dest="audio", action="store_false",

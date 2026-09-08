@@ -9,6 +9,12 @@ Turn a piece of source text into a finished short film assembled from
 AI-generated clips, with every artifact machine-readable so the whole
 production can be regenerated or re-rolled with one command.
 
+Unless the user specifies otherwise, use `openai/gpt-image-2` for images,
+`minimax/hailuo-3` for video, and `openai/gpt-audio-mini` for general audio.
+For recurring character voices that require reference conditioning, use the
+storyboard's configured managed voice provider; the bundled implementation is
+Pocket TTS Raven because GPT Audio Mini does not support voice cloning.
+
 The reference implementation is the `The-Repairman` project in the
 `ai-video-generator` repository: source scene → 11-shot storyboard → per-shot
 and reference-anchor prompt files → `storyboard.json` → automated start-image

@@ -56,7 +56,7 @@ The endpoints API returns pricing in two forms (as the how-to describes under `p
 
 ## Practical recommendation
 
-* **Default workhorse:** `bytedance-seed/seedream-5-0-lite` or `seedream-4.5` ($0.035–0.04/flat)
+* **Default workhorse:** `openai/gpt-image-2` at `quality: "medium"` (~$0.033); use `bytedance-seed/seedream-5-0-lite` or `seedream-4.5` for lower-cost flat pricing
 * **Best quality regardless of price:** `bytedance-seed/seedream-5-0-pro` → `google/gemini-3-pro-image` → `openai/gpt-image-2` (high)
 * **Bulk/draft generation:** `black-forest-labs/flux.2-klein-4b` ($0.014) or `openai/gpt-image-1-mini` (~$0.003–0.01)
 * **Image editing / multi-reference:** `google/gemini-3.1-flash-image` (14 refs) or `openai/gpt-image-2` (16 refs)

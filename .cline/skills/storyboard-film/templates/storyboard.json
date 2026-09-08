@@ -14,7 +14,8 @@
       "<character_a>": {
         "prompt_file": "<project>/prompts/ref-<character_a>.txt",
         "output_file": "<project>/images/ref-<character_a>.png",
-        "model": "bytedance-seed/seedream-5-0-lite",
+        "model": "openai/gpt-image-2",
+        "quality": "medium",
         "aspect_ratio": "3:4",
         "input_images": [
           {
@@ -25,10 +26,10 @@
     }
   },
   "defaults": {
-    "image_model": "bytedance-seed/seedream-5-0-lite",
+    "image_model": "openai/gpt-image-2",
     "image_aspect_ratio": "16:9",
-    "video_model": "google/veo-3.1-lite",
-    "video_resolution": "1080p",
+    "video_model": "minimax/hailuo-3",
+    "video_resolution": "2K",
     "video_aspect_ratio": "16:9",
     "video_with_audio": true
   },
@@ -40,7 +41,8 @@
       "start_image": {
         "prompt_file": "<project>/prompts/shot-01-image.txt",
         "output_file": "<project>/images/shot-01.png",
-        "model": "bytedance-seed/seedream-5-0-lite",
+        "model": "openai/gpt-image-2",
+        "quality": "medium",
         "aspect_ratio": "16:9",
         "references": [
           {
@@ -52,13 +54,13 @@
       "video": {
         "prompt_file": "<project>/prompts/shot-01-video.txt",
         "start_image": "<project>/images/shot-01.png",
-        "model": "google/veo-3.1-lite",
+        "model": "minimax/hailuo-3",
         "duration": 8,
-        "resolution": "1080p",
+        "resolution": "2K",
         "aspect_ratio": "16:9",
         "audio": true,
         "output_file": "<project>/clips/shot-01.mp4",
-        "command": "python3 generate_video.py -i <project>/images/shot-01.png -f <project>/prompts/shot-01-video.txt -o <project>/clips/shot-01.mp4 -m google/veo-3.1-lite --duration 8 --resolution 1080p --aspect-ratio 16:9"
+        "command": "python3 generate_video.py -i <project>/images/shot-01.png -f <project>/prompts/shot-01-video.txt -o <project>/clips/shot-01.mp4 -m minimax/hailuo-3 --duration 8 --resolution 2K --aspect-ratio 16:9"
       }
     }
   ]

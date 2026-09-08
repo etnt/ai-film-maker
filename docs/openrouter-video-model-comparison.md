@@ -72,7 +72,7 @@ Approximate **5-second 720p clip cost** (with audio where supported) in parenthe
 
 ## Practical recommendation
 
-* **Default workhorse:** `google/veo-3.1-lite` (audio, 1080p, $0.05–0.08/s) or `minimax/hailuo-3` (2K, $0.13/s)
+* **Default workhorse:** `minimax/hailuo-3` (2K, native audio, $0.13/s); use `google/veo-3.1-lite` for lower-cost 720p/1080p generation
 * **Best quality regardless of price:** `google/veo-3.1` → `openai/sora-2-pro` → `kwaivgi/kling-v3.0-pro`
 * **Long clips (20–30s):** `alibaba/wan-3.0-prime`, `alibaba/wan-3.0`, or `bytedance/seedance-2.5`
 * **Bulk/draft generation:** `bytedance/seedance-1-5-pro` (~$0.01–0.03/s) or `x-ai/grok-imagine-video`

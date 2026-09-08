@@ -25,7 +25,6 @@ Examples:
   python3 run_storyboard.py                      # anchors + stills + clips
   python3 run_storyboard.py --shots shot-04,shot-05
   python3 run_storyboard.py --force-images
-  python3 run_storyboard.py --video-model bytedance/seedance-2.0
   python3 run_storyboard.py --video-model minimax/hailuo-3 --video-resolution 2K
   python3 run_storyboard.py --image-model bytedance-seed/seedream-5.0
 
@@ -63,6 +62,9 @@ from voice_providers.pocket_tts_raven import (
 )
 
 IMAGES_API_URL = "https://openrouter.ai/api/v1/images"
+DEFAULT_IMAGE_MODEL = "openai/gpt-image-2"
+DEFAULT_IMAGE_QUALITY = "medium"
+DEFAULT_VIDEO_MODEL = "minimax/hailuo-3"
 
 
 def die(message: str, code: int = 1) -> None:
@@ -455,12 +457,15 @@ def generate_reference_anchors(storyboard: dict, api_key: str, base: Path,
             log(f"[ref:{key}] anchor exists: {out_path}")
             continue
         prompt = read_prompt_file(base / entry["prompt_file"])
+        model = image_model or entry.get("model", DEFAULT_IMAGE_MODEL)
         payload = {
-            "model": image_model or entry.get("model",
-                                              "bytedance-seed/seedream-5-0-lite"),
+            "model": model,
             "prompt": prompt,
             "aspect_ratio": entry.get("aspect_ratio", "16:9"),
         }
+        quality = entry.get("quality")
+        if quality or model == DEFAULT_IMAGE_MODEL:
+            payload["quality"] = quality or DEFAULT_IMAGE_QUALITY
         refs, _ = resolve_references(entry.get("input_images", []),
                                      refs_cfg, base, append_roles=False)
         if refs:
@@ -486,12 +491,15 @@ def generate_start_image(shot: dict, api_key: str, base: Path,
         image_cfg.get("references", []), reference_images, base,
         append_roles=True)
 
+    model = image_model or image_cfg.get("model", DEFAULT_IMAGE_MODEL)
     payload = {
-        "model": image_model or image_cfg.get("model",
-                                              "bytedance-seed/seedream-5-0-lite"),
+        "model": model,
         "prompt": prompt + role_block,
         "aspect_ratio": image_cfg.get("aspect_ratio", "16:9"),
     }
+    quality = image_cfg.get("quality")
+    if quality or model == DEFAULT_IMAGE_MODEL:
+        payload["quality"] = quality or DEFAULT_IMAGE_QUALITY
     if refs:
         payload["input_references"] = refs
 
@@ -524,7 +532,7 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
         "-i", str(base / video_cfg["start_image"]),
         "-f", str(base / video_cfg["prompt_file"]),
         "-o", str(base / video_cfg["output_file"]),
-        "-m", video_model or video_cfg.get("model", "bytedance/seedance-2.0"),
+        "-m", video_model or video_cfg.get("model", DEFAULT_VIDEO_MODEL),
     ]
     if duration is not None:
         command += ["--duration", str(duration)]

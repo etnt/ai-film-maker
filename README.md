@@ -3,7 +3,7 @@
 Two Python scripts that generate video clips via the
 [OpenRouter video-generation API](https://openrouter.ai/docs/guides/overview/multimodal/video-generation).
 They are **model-agnostic** — pass any OpenRouter video model slug with `-m`
-(e.g. `minimax/hailuo-3-max`, `bytedance/seedance-2.0`).
+(e.g. `minimax/hailuo-3`, `bytedance/seedance-2.0`).
 
 - **`generate_video.py`** — generates a single clip: submits an async generation
   job (text-to-video or image-to-video with a start image), polls until finished,
@@ -253,7 +253,7 @@ python3 run_storyboard.py --video-model 'minimax/hailuo-3' --video-resolution 2K
 ```bash
 # Image-to-video: start image + context text file
 python3 generate_video.py -i The-Repairman.jpeg -f the-repairman.txt \
-    --duration 10 --resolution 768p --aspect-ratio 16:9 -o clip.mp4
+  --duration 10 --resolution 2K --aspect-ratio 16:9 -o clip.mp4
 
 # Text-to-video with an inline prompt
 python3 generate_video.py -p "a neon sign in the rain, cinematic push-in"
@@ -275,9 +275,9 @@ The script prints job status while polling, then saves the video plus a sidecar
 | `-f, --prompt-file FILE`   | File containing the context/prompt text |
 | `-p, --prompt TEXT`        | Inline prompt text |
 | `-o, --output FILE`        | Output `.mp4` path (default: auto-named) |
-| `-m, --model SLUG`         | Model slug (default: `minimax/hailuo-3-max`) |
+| `-m, --model SLUG`         | Model slug (default: `minimax/hailuo-3`) |
 | `--duration SEC`           | Clip length in seconds |
-| `--resolution RES`         | e.g. `480p`, `768p` |
+| `--resolution RES`         | e.g. `2K`, `1080p` (model-dependent) |
 | `--aspect-ratio RATIO`     | e.g. `16:9`, `9:16`, `1:1` |
 | `--seed N`                 | Best-effort deterministic generation |
 | `--no-audio`               | Disable audio generation |
@@ -336,7 +336,7 @@ python3 run_storyboard.py --images-only                 # anchors + start stills
 python3 run_storyboard.py                               # anchors + stills + clips
 python3 run_storyboard.py --shots shot-04,shot-05       # only these shots
 python3 run_storyboard.py --force-images                # regenerate existing images
-python3 run_storyboard.py --video-model bytedance/seedance-2.0 --shots shot-01
+python3 run_storyboard.py --video-model minimax/hailuo-3 --shots shot-01
 ```
 
 Paths in `storyboard.json` are relative to the base directory, which defaults
@@ -388,11 +388,14 @@ Use `--fail-fast` to stop at the first failure instead.
 - Jobs that fail server-side print the full status JSON; anything that fails
   after submission tells you how to resume with `--job-id` instead of re-submitting.
 
-## Model notes (minimax/hailuo-3-max, the default)
+## Model notes (default models)
 
-- Resolutions: **480p** ($0.05/s) and **768p** ($0.08/s)
-- Durations: **5–15 s** · Aspect ratios: **21:9, 16:9, 4:3, 1:1, 3:4, 9:16**
-- Image input: first frame and/or last frame (image-to-video)
+- Images: `openai/gpt-image-2` (`quality: medium` unless overridden)
+- Video: `minimax/hailuo-3` at **2K**, **5–15 s**, with aspect ratios
+  **21:9, 16:9, 4:3, 1:1, 3:4, 9:16** and first/last-frame input
+- General OpenRouter audio: `openai/gpt-audio-mini`; it does not clone voices,
+  so recurring-character dialogue uses the configured managed provider
+  (Pocket TTS Raven in the bundled pipeline)
 - Values outside these ranges are warned about, but still sent
 
 Other models (e.g. `bytedance/seedance-2.0`) have their own supported ranges
