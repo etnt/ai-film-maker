@@ -21,9 +21,11 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from storyboard_audio import (
+    AUDIO_POLICY_VERSION,
     AudioErrorCode,
     StoryboardAudioError,
     ValidationIssue,
+    condition_reference_wav,
     inspect_wav,
     normalize_wav_to_pcm16,
 )
@@ -205,6 +207,8 @@ class PocketTtsRavenProvider:
         raw_path = request.output_path.with_name(request.output_path.name + ".raw.part")
         normalized_part = request.output_path.with_name(request.output_path.name + ".part")
         request.output_path.parent.mkdir(parents=True, exist_ok=True)
+        request.output_path.unlink(missing_ok=True)
+        request_started = time.monotonic()
         try:
             with urllib.request.urlopen(http_request, timeout=self.request_timeout) as response:
                 audio = response.read()
@@ -213,11 +217,24 @@ class PocketTtsRavenProvider:
             normalized = normalize_wav_to_pcm16(raw_path, normalized_part)
             os.replace(normalized_part, request.output_path)
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
+            try:
+                detail = _raven_error_detail(exc.read())
+            finally:
+                exc.close()
             raise _failure(
-                AudioErrorCode.SYNTHESIS_FAILURE,
+                _classify_raven_error(detail),
                 request.voice_id,
                 f"Raven returned HTTP {exc.code}: {detail}",
+            ) from exc
+        except TimeoutError as exc:
+            try:
+                self.close()
+            except StoryboardAudioError:
+                pass
+            raise _failure(
+                AudioErrorCode.REQUEST_TIMEOUT,
+                request.voice_id,
+                f"Raven request exceeded the {self.request_timeout:g}s timeout",
             ) from exc
         except (OSError, urllib.error.URLError) as exc:
             raise _failure(
@@ -228,6 +245,7 @@ class PocketTtsRavenProvider:
         finally:
             raw_path.unlink(missing_ok=True)
             normalized_part.unlink(missing_ok=True)
+        request_seconds = time.monotonic() - request_started
         return VoiceResult(
             output_path=request.output_path,
             provider_metadata={
@@ -237,6 +255,8 @@ class PocketTtsRavenProvider:
                 "sample_format": normalized.sample_format,
                 "frame_count": normalized.frame_count,
                 "duration_seconds": normalized.duration_seconds,
+                "request_seconds": request_seconds,
+                "real_time_factor": request_seconds / normalized.duration_seconds,
             },
         )
 
@@ -253,18 +273,27 @@ class PocketTtsRavenProvider:
         marker = self.voices_dir / f"{voice_id}.source.json"
         current_digest = None
         current_filename = None
+        current: object = None
         try:
             current = json.loads(marker.read_text(encoding="utf-8"))
             current_digest = current.get("sha256")
             current_filename = current.get("filename")
         except (OSError, json.JSONDecodeError, AttributeError):
             pass
-        if current_digest != digest or not destination.is_file():
+        current_policy = current.get("audio_policy_version") if isinstance(
+            current, dict
+        ) else None
+        if current_digest != digest or current_policy != AUDIO_POLICY_VERSION \
+                or not destination.is_file():
             if current_filename and current_filename != destination.name:
                 (self.voices_dir / current_filename).unlink(missing_ok=True)
             temporary = destination.with_name(destination.name + ".part")
-            shutil.copyfile(reference_audio, temporary)
-            os.replace(temporary, destination)
+            if reference_audio.suffix.lower() == ".wav":
+                condition_reference_wav(reference_audio, temporary)
+                os.replace(temporary, destination)
+            else:
+                shutil.copyfile(reference_audio, temporary)
+                os.replace(temporary, destination)
             for suffix in ("emb", "kv"):
                 (self.voices_dir / ".cache" / f"{destination.name}.{suffix}").unlink(
                     missing_ok=True
@@ -276,6 +305,8 @@ class PocketTtsRavenProvider:
                         "source": str(reference_audio),
                         "filename": destination.name,
                         "sha256": digest,
+                        "staged_sha256": _sha256_file(destination),
+                        "audio_policy_version": AUDIO_POLICY_VERSION,
                     },
                     indent=2,
                     sort_keys=True,
@@ -326,6 +357,33 @@ def installation_directory(cache_root: Path | None = None) -> Path:
 
 def _failure(code: AudioErrorCode, location: str, message: str) -> StoryboardAudioError:
     return StoryboardAudioError([ValidationIssue(code, location, message)])
+
+
+def _raven_error_detail(content: bytes) -> str:
+    decoded = content.decode("utf-8", errors="replace")
+    try:
+        payload = json.loads(decoded)
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            return error["message"]
+        if isinstance(error, str):
+            return error
+    except (json.JSONDecodeError, AttributeError):
+        pass
+    return decoded
+
+
+def _classify_raven_error(detail: str) -> AudioErrorCode:
+    normalized = detail.casefold()
+    if any(term in normalized for term in (
+        "failed to load audio", "voice", "reference", ".wav", ".mp3"
+    )):
+        return AudioErrorCode.VOICE_INVALID
+    if any(term in normalized for term in (
+        "model", "tokenizer", "onnx", "bos_before_voice"
+    )):
+        return AudioErrorCode.MODEL_INVALID
+    return AudioErrorCode.SYNTHESIS_FAILURE
 
 
 def _sha256_file(path: Path) -> str:

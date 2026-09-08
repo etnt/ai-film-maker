@@ -35,8 +35,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--voice-id",
                         help="stable native voice ID (default: reference stem)")
     parser.add_argument("--precision", choices=("int8", "fp32"), default="int8")
-    parser.add_argument("--temperature", type=float, default=0.7)
-    parser.add_argument("--lsd-steps", type=int, default=1)
+    parser.add_argument("--temperature", type=float, default=0.2)
+    parser.add_argument("--lsd-steps", type=int, default=4)
     parser.add_argument("--threads", type=int, default=0)
     parser.add_argument("--keep-commas", action="store_true",
                         help="preserve comma, semicolon, and colon pauses")

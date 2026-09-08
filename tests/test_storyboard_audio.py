@@ -7,19 +7,27 @@ import wave
 from pathlib import Path
 
 from storyboard_audio import (
+    AUDIO_POLICY_VERSION,
+    TEXT_POLICY_VERSION,
     AudioErrorCode,
     StoryboardAudioError,
     canonical_synthesis_fingerprint,
+    condition_reference_wav,
     generate_dialogue_audio,
     inspect_wav,
+    normalize_tts_text,
+    plausible_audio_seconds,
+    postprocess_dialogue_wav,
     raven_profile_for_storyboard,
     sidecar_matches,
+    split_tts_retry_phrases,
     validate_storyboard_audio,
 )
 from voice_providers import VoiceResult
 
 
 def write_pcm16_wav(path: Path, frames: int = 2_400) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), "wb") as output:
         output.setnchannels(1)
         output.setsampwidth(2)
@@ -242,6 +250,135 @@ class StoryboardAudioTests(unittest.TestCase):
         self.assertEqual(sidecar["character"], "narrator")
         self.assertEqual(sidecar["output"]["sample_format"], "pcm_s16le")
 
+    def test_normalizes_visual_quotes_and_splits_at_clauses(self) -> None:
+        text = '\u201cDon\u2019t stop," she said; the signal is still clean.'
+
+        normalized = normalize_tts_text(text)
+        phrases = split_tts_retry_phrases(normalized, max_chars=28)
+
+        self.assertEqual(normalized, "Don't stop, she said; the signal is still clean.")
+        self.assertEqual(phrases, ["Don't stop, she said;", "the signal is still clean."])
+        self.assertEqual(plausible_audio_seconds("1234567890"), 5.0)
+        self.assertGreaterEqual(TEXT_POLICY_VERSION, 2)
+        self.assertGreaterEqual(AUDIO_POLICY_VERSION, 2)
+
+    def test_retries_runaway_output_before_publishing(self) -> None:
+        class RetryProvider:
+            def __init__(self) -> None:
+                self.requests = []
+
+            def synthesize(self, request):
+                self.requests.append(request)
+                frames = 240_000 if len(self.requests) == 1 else 2_400
+                write_pcm16_wav(request.output_path, frames=frames)
+                return VoiceResult(request.output_path, {})
+
+        provider = RetryProvider()
+        runtime = {
+            "engine_revision": "revision-one",
+            "onnx_runtime_version": "1.23.2",
+            "model_manifest_sha256": "a" * 64,
+        }
+
+        result = generate_dialogue_audio(
+            self.storyboard, self.base, provider, runtime=runtime
+        )
+
+        self.assertEqual(result.generated, 1)
+        self.assertEqual(len(provider.requests), 2)
+        self.assertFalse(any(self.base.rglob("*.part*")))
+        sidecar = json.loads(
+            (self.base / "audio" / "dialogue" / "shot-01-line-01.json").read_text()
+        )
+        self.assertEqual(sidecar["provider_metadata"]["retry_count"], 1)
+
+    def test_trim_and_fade_removes_silence_and_zeroes_edges(self) -> None:
+        source = self.base / "source.wav"
+        destination = self.base / "processed.wav"
+        samples = [0] * 480 + [16_000] * 2_400 + [0] * 480
+        with wave.open(str(source), "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(24_000)
+            output.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+
+        info = postprocess_dialogue_wav(source, destination)
+
+        self.assertLess(info.frame_count, len(samples))
+        with wave.open(str(destination), "rb") as result:
+            processed = struct.unpack(
+                f"<{result.getnframes()}h", result.readframes(result.getnframes())
+            )
+        self.assertEqual(processed[0], 0)
+        self.assertEqual(processed[-1], 0)
+
+    def test_conditions_quiet_reference_without_changing_source(self) -> None:
+        source = self.base / "quiet-reference.wav"
+        destination = self.base / "conditioned.wav"
+        samples = [0] * 480 + [1_000] * 2_400 + [0] * 480
+        with wave.open(str(source), "wb") as output:
+            output.setnchannels(2)
+            output.setsampwidth(2)
+            output.setframerate(44_100)
+            stereo = [sample for value in samples for sample in (value, value)]
+            output.writeframes(struct.pack(f"<{len(stereo)}h", *stereo))
+        original = source.read_bytes()
+
+        info = condition_reference_wav(source, destination)
+
+        self.assertEqual(source.read_bytes(), original)
+        self.assertLess(info.frame_count, len(samples))
+        self.assertEqual(info.sample_rate_hz, 24_000)
+        self.assertEqual(info.channels, 1)
+        with wave.open(str(destination), "rb") as result:
+            conditioned = struct.unpack(
+                f"<{result.getnframes()}h", result.readframes(result.getnframes())
+            )
+        self.assertGreater(max(conditioned), 10_000)
+
+    def test_rejects_severely_clipped_reference(self) -> None:
+        source = self.base / "clipped-reference.wav"
+        with wave.open(str(source), "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(24_000)
+            output.writeframes(struct.pack("<2400h", *([32_767] * 2_400)))
+
+        with self.assertRaisesRegex(StoryboardAudioError, "clipped") as raised:
+            condition_reference_wav(source, self.base / "conditioned.wav")
+
+        self.assertEqual(raised.exception.issues[0].code, AudioErrorCode.VOICE_INVALID)
+
+    def test_interruption_invalidates_existing_sidecar(self) -> None:
+        class InterruptingProvider:
+            def synthesize(self, request):
+                raise KeyboardInterrupt
+
+        output = self.base / "audio" / "dialogue" / "shot-01-line-01.wav"
+        sidecar = output.with_suffix(".json")
+        write_pcm16_wav(output)
+        sidecar.write_text(
+            json.dumps({"schema_version": 1, "synthesis_fingerprint": "old"}),
+            encoding="utf-8",
+        )
+        runtime = {
+            "engine_revision": "revision-one",
+            "onnx_runtime_version": "1.23.2",
+            "model_manifest_sha256": "a" * 64,
+        }
+
+        with self.assertRaises(KeyboardInterrupt):
+            generate_dialogue_audio(
+                self.storyboard,
+                self.base,
+                InterruptingProvider(),
+                runtime=runtime,
+                force=True,
+            )
+
+        self.assertFalse(sidecar.exists())
+        self.assertFalse(any(self.base.rglob("*.part*")))
+
     def test_rejects_mixed_process_profiles(self) -> None:
         self.storyboard["project"]["voices"]["other"] = {
             **self.storyboard["project"]["voices"]["narrator"],
@@ -260,6 +397,18 @@ class StoryboardAudioTests(unittest.TestCase):
 
         with self.assertRaisesRegex(StoryboardAudioError, "process-level profile"):
             raven_profile_for_storyboard(self.storyboard)
+
+    def test_default_raven_profile_is_accepted_profile_b(self) -> None:
+        self.assertEqual(
+            raven_profile_for_storyboard(self.storyboard),
+            {
+                "precision": "int8",
+                "temperature": 0.2,
+                "lsd_steps": 4,
+                "threads": 0,
+                "soften_commas": True,
+            },
+        )
 
 
 if __name__ == "__main__":

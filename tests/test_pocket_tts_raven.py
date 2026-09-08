@@ -5,6 +5,7 @@ import struct
 import tempfile
 import threading
 import unittest
+import wave
 from pathlib import Path
 from unittest import mock
 
@@ -27,8 +28,18 @@ def float32_wav(samples: tuple[float, ...]) -> bytes:
     return b"RIFF" + struct.pack("<I", len(body) + 4) + b"WAVE" + body
 
 
+def write_pcm16_wav(path: Path, amplitude: int) -> None:
+    with wave.open(str(path), "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(24_000)
+        samples = [0] * 240 + [amplitude] * 2_400 + [0] * 240
+        output.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+
+
 class FakeRavenHandler(http.server.BaseHTTPRequestHandler):
     requests: list[dict[str, object]] = []
+    error_payload: bytes | None = None
 
     def do_GET(self) -> None:
         if self.path != "/health":
@@ -47,6 +58,13 @@ class FakeRavenHandler(http.server.BaseHTTPRequestHandler):
             return
         length = int(self.headers["Content-Length"])
         self.requests.append(json.loads(self.rfile.read(length)))
+        if self.error_payload is not None:
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(self.error_payload)))
+            self.end_headers()
+            self.wfile.write(self.error_payload)
+            return
         payload = float32_wav((-1.0, -0.25, 0.25, 1.0))
         self.send_response(200)
         self.send_header("Content-Type", "audio/wav")
@@ -152,6 +170,7 @@ class RavenInstallationTests(unittest.TestCase):
 class RavenProviderTests(unittest.TestCase):
     def setUp(self) -> None:
         FakeRavenHandler.requests = []
+        FakeRavenHandler.error_payload = None
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeRavenHandler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -198,11 +217,58 @@ class RavenProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(StoryboardAudioError, "loopback"):
             PocketTtsRavenProvider(base_url="https://example.com")
 
+    def test_classifies_missing_reference_as_voice_invalid(self) -> None:
+        FakeRavenHandler.error_payload = (
+            b'{"error":{"message":"Failed to load audio: narrator.wav",'
+            b'"type":"server_error"}}'
+        )
+        output = Path(self.temporary_directory.name) / "dialogue.wav"
+        provider = PocketTtsRavenProvider(
+            base_url=f"http://127.0.0.1:{self.server.server_port}",
+        )
+        request = VoiceRequest(
+            text="Test.",
+            voice_id="narrator-v1",
+            model="pocket-tts-raven",
+            settings={},
+            output_path=output,
+            idempotency_key="test-key",
+        )
+
+        with self.assertRaises(StoryboardAudioError) as raised:
+            provider.synthesize(request)
+
+        self.assertEqual(raised.exception.issues[0].code, AudioErrorCode.VOICE_INVALID)
+        self.assertFalse(output.exists())
+
+    def test_classifies_request_timeout_and_removes_partial_files(self) -> None:
+        output = Path(self.temporary_directory.name) / "dialogue.wav"
+        provider = PocketTtsRavenProvider(base_url="http://127.0.0.1:1")
+        request = VoiceRequest(
+            text="Test.",
+            voice_id="narrator-v1",
+            model="pocket-tts-raven",
+            settings={},
+            output_path=output,
+            idempotency_key="test-key",
+        )
+
+        with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+            with self.assertRaises(StoryboardAudioError) as raised:
+                provider.synthesize(request)
+
+        self.assertEqual(
+            raised.exception.issues[0].code, AudioErrorCode.REQUEST_TIMEOUT
+        )
+        self.assertFalse(output.exists())
+        self.assertFalse(output.with_name(output.name + ".raw.part").exists())
+        self.assertFalse(output.with_name(output.name + ".part").exists())
+
     def test_staging_changed_reference_invalidates_native_cache(self) -> None:
         root = Path(self.temporary_directory.name)
         reference = root / "reference.wav"
         voices = root / "staged"
-        reference.write_bytes(b"first")
+        write_pcm16_wav(reference, 1_000)
         provider = PocketTtsRavenProvider(
             base_url=f"http://127.0.0.1:{self.server.server_port}",
             voices_dir=voices,
@@ -219,7 +285,7 @@ class RavenProviderTests(unittest.TestCase):
         self.assertTrue(embedding.exists())
         self.assertTrue(key_values.exists())
 
-        reference.write_bytes(b"changed")
+        write_pcm16_wav(reference, 2_000)
         provider.stage_voice("narrator", reference)
         self.assertFalse(embedding.exists())
         self.assertFalse(key_values.exists())

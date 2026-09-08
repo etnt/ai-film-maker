@@ -614,7 +614,36 @@ reference staging with native-cache invalidation, process-profile compatibility,
 float32-to-PCM16 normalization, atomic WAV/sidecar publication, selective cache
 reuse, `generate_voice.py`, and runner `--voices-only`/`--force-audio` support.
 
-### Phase 3: Quality hardening
+### Phase 3: Quality hardening (complete)
+
+Completed on 2026-09-08. The implementation normalizes quote glyphs,
+rejects output longer than `text.length / 10 + 4` seconds, retries rejected
+utterances as at most 80-character phrases (two attempts each), inserts 80 ms
+between retry phrases, trims at 2% of peak with 5 ms speech padding, and applies
+8 ms raised-cosine fades. Text and audio policy versions are both `2`, so no
+Phase 2 sidecar is reused under these rules.
+
+WAV references are staged as generated 24 kHz mono PCM16 derivatives. Staging
+downmixes channels, trims at 2% of peak, normalizes the 99th-percentile
+magnitude toward 0.9 with gain clamped to 1-12x, and rejects effective silence
+or more than 1% near-full-scale samples. The source remains unchanged, and the
+marker records source hash, staged hash, and policy version. MP3 references
+remain pass-through until an explicit decoder dependency is selected.
+
+HTTP errors now classify missing references as `voice_invalid`, model/runtime
+messages as `model_invalid`, and request expiration as `request_timeout`.
+Timeouts stop a managed child, while all failure and interruption paths remove
+attempt and `.part` files before a sidecar can be published.
+
+The repeatable blinded harness at `tools/compare_raven_profiles.py` generated a
+five-line Reginald Ashworth set under `experiments/raven-profile-comparison/`.
+For this run, profile A averaged 0.258 seconds/request and RTF 0.077; profile B
+averaged 0.609 seconds/request and RTF 0.171. The blinded listening review
+selected profile B for its better sound despite its 2.36x generation time.
+Production defaults are therefore frozen at int8, temperature 0.20, four solver
+steps, automatic threads, and comma softening. The verdict is recorded beside
+the corpus in `listening-review.json`. A second consented character remains
+recommended cross-voice coverage rather than a blocker for this profile.
 
 - Port text normalization, output-duration bounds, phrase retries, trim/fade,
   reference conditioning, and native failure classification.
@@ -716,7 +745,7 @@ first-audio latency, total generation time, real-time factor, and peak memory.
 
 ## Recommended Next Deliverable
 
-Phases 0 through 2 are complete. The next deliverable is Phase 3 quality
-hardening: freeze the production profile after listening comparisons, add text
-normalization and duration bounds, classify native failures, and exercise
-cancellation and interrupted-run recovery.
+Phases 0 through 3 are complete. Profile B is the frozen production default
+after blinded listening acceptance. The next deliverable is Phase 4 storyboard
+audio/video integration: duration-correct shot mixes, muxing, review-deck audio
+status, and one complete multi-shot dialogue sequence.

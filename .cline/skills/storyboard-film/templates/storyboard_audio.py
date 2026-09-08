@@ -17,8 +17,8 @@ from voice_providers import VoiceRequest, VoiceResult
 
 
 SIDECAR_SCHEMA_VERSION = 1
-TEXT_POLICY_VERSION = 1
-AUDIO_POLICY_VERSION = 1
+TEXT_POLICY_VERSION = 2
+AUDIO_POLICY_VERSION = 2
 SUPPORTED_AUDIO_MODES = frozenset({"native", "postproduction", "conditioned"})
 RAVEN_SETTINGS = frozenset(
     {"precision", "temperature", "lsd_steps", "threads", "soften_commas"}
@@ -36,6 +36,7 @@ class AudioErrorCode(str, Enum):
     RUNTIME_MISSING = "runtime_missing"
     MODEL_INVALID = "model_invalid"
     STARTUP_TIMEOUT = "startup_timeout"
+    REQUEST_TIMEOUT = "request_timeout"
     SYNTHESIS_FAILURE = "synthesis_failure"
     OUTPUT_TOO_LONG = "output_too_long"
     INVALID_WAV = "invalid_wav"
@@ -88,6 +89,47 @@ class DialogueGenerationResult:
 class SynthesisProvider(Protocol):
     def synthesize(self, request: VoiceRequest) -> VoiceResult:
         ...
+
+
+def normalize_tts_text(text: str) -> str:
+    """Remove visual quote punctuation that can destabilize Raven stopping."""
+    return (
+        text.replace('"', "")
+        .replace("\u201c", "")
+        .replace("\u201d", "")
+        .replace("\u201e", "")
+        .replace("\u201f", "")
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+    )
+
+
+def plausible_audio_seconds(phrase: str) -> float:
+    """Return a conservative duration ceiling for one synthesized phrase."""
+    return len(phrase) / 10.0 + 4.0
+
+
+def split_tts_retry_phrases(text: str, *, max_chars: int = 80) -> list[str]:
+    """Split retry text at nearby clause punctuation, then whitespace."""
+    if max_chars <= 0:
+        raise ValueError("max_chars must be greater than zero")
+    phrases: list[str] = []
+    remaining = text.strip()
+    while len(remaining) > max_chars:
+        cut = -1
+        for index in range(max_chars, max_chars // 2 - 1, -1):
+            if remaining[index] in ",;:":
+                cut = index + 1
+                break
+        if cut < 0:
+            cut = remaining.rfind(" ", 0, max_chars + 1)
+        if cut <= 0:
+            cut = max_chars
+        phrases.append(remaining[:cut].strip())
+        remaining = remaining[cut:].strip()
+    if remaining:
+        phrases.append(remaining)
+    return phrases
 
 
 def _issue(
@@ -565,8 +607,8 @@ def raven_profile_for_storyboard(
     }
     defaults = {
         "precision": "int8",
-        "temperature": 0.7,
-        "lsd_steps": 1,
+        "temperature": 0.2,
+        "lsd_steps": 4,
         "threads": 0,
         "soften_commas": True,
     }
@@ -599,11 +641,11 @@ def synthesis_fingerprint_inputs(
     runtime: Mapping[str, Any],
 ) -> dict[str, Any]:
     settings = voice.get("settings", {})
-    temperature = settings.get("temperature", 0.7)
+    temperature = settings.get("temperature", 0.2)
     canonical_settings = {
         "precision": settings.get("precision", "int8"),
         "temperature_milli": round(float(temperature) * 1_000),
-        "lsd_steps": settings.get("lsd_steps", 1),
+        "lsd_steps": settings.get("lsd_steps", 4),
         "threads": settings.get("threads", 0),
         "soften_commas": settings.get("soften_commas", True),
     }
@@ -665,17 +707,77 @@ def generate_dialogue_audio(
                 continue
 
             output.parent.mkdir(parents=True, exist_ok=True)
-            result = provider.synthesize(
-                VoiceRequest(
-                    text=line["text"],
-                    voice_id=voice["voice_id"],
-                    model="pocket-tts-raven",
-                    settings=voice.get("settings", {}),
-                    output_path=output,
-                    idempotency_key=fingerprint,
-                )
-            )
-            info = inspect_wav(result.output_path)
+            output.unlink(missing_ok=True)
+            sidecar.unlink(missing_ok=True)
+            normalized_text = normalize_tts_text(line["text"])
+            attempt_paths: list[Path] = []
+            provider_metadata: dict[str, Any] = {}
+            retry_count = 0
+
+            def synthesize_plausible(text: str, attempts: int) -> Path | None:
+                nonlocal provider_metadata, retry_count
+                for _ in range(attempts):
+                    attempt_path = output.with_name(
+                        f"{output.stem}.attempt-{len(attempt_paths) + 1}.wav"
+                    )
+                    attempt_paths.append(attempt_path)
+                    result = provider.synthesize(
+                        VoiceRequest(
+                            text=text,
+                            voice_id=voice["voice_id"],
+                            model="pocket-tts-raven",
+                            settings=voice.get("settings", {}),
+                            output_path=attempt_path,
+                            idempotency_key=fingerprint,
+                        )
+                    )
+                    provider_metadata = dict(result.provider_metadata)
+                    info = inspect_wav(result.output_path)
+                    if info.duration_seconds <= plausible_audio_seconds(text):
+                        return result.output_path
+                    retry_count += 1
+                    result.output_path.unlink(missing_ok=True)
+                return None
+
+            try:
+                generated_path = synthesize_plausible(normalized_text, 1)
+                if generated_path is None:
+                    processed_parts: list[list[int]] = []
+                    for phrase in split_tts_retry_phrases(normalized_text):
+                        phrase_path = synthesize_plausible(phrase, 2)
+                        if phrase_path is None:
+                            raise StoryboardAudioError(
+                                [ValidationIssue(
+                                    AudioErrorCode.OUTPUT_TOO_LONG,
+                                    line["id"],
+                                    "Raven produced implausibly long audio for a retry phrase",
+                                )]
+                            )
+                        sample_rate, samples = _read_pcm16_mono(phrase_path)
+                        if sample_rate != 24_000:
+                            raise StoryboardAudioError(
+                                [ValidationIssue(
+                                    AudioErrorCode.INVALID_WAV,
+                                    str(phrase_path),
+                                    "Raven output must be mono at 24000 Hz",
+                                )]
+                            )
+                        processed_parts.append(
+                            _trim_and_fade_samples(samples, sample_rate)
+                        )
+                    samples = _join_phrase_samples(processed_parts, 24_000)
+                    _write_pcm16_atomic(output, samples, 24_000)
+                    info = inspect_wav(output)
+                else:
+                    info = postprocess_dialogue_wav(generated_path, output)
+            finally:
+                for attempt_path in attempt_paths:
+                    attempt_path.unlink(missing_ok=True)
+                    attempt_path.with_name(attempt_path.name + ".part").unlink(
+                        missing_ok=True
+                    )
+
+            provider_metadata["retry_count"] = retry_count
             metadata = {
                 "schema_version": SIDECAR_SCHEMA_VERSION,
                 "dialogue_id": line["id"],
@@ -698,7 +800,7 @@ def generate_dialogue_audio(
                     "duration_seconds": info.duration_seconds,
                     "sha256": sha256_file(output),
                 },
-                "provider_metadata": dict(result.provider_metadata),
+                "provider_metadata": provider_metadata,
             }
             sidecar.parent.mkdir(parents=True, exist_ok=True)
             temporary = sidecar.with_name(sidecar.name + ".part")
@@ -833,6 +935,190 @@ def normalize_wav_to_pcm16(source: Path, destination: Path) -> WavInfo:
         temporary.unlink(missing_ok=True)
         raise
     return normalized
+
+
+def _read_pcm16(path: Path) -> tuple[int, int, list[int]]:
+    info = inspect_wav(path)
+    if info.sample_format != "pcm_s16le":
+        raise StoryboardAudioError(
+            [ValidationIssue(
+                AudioErrorCode.INVALID_WAV,
+                str(path),
+                "audio processing requires PCM16 WAV audio",
+            )]
+        )
+    content = path.read_bytes()
+    offset = 12
+    while offset + 8 <= len(content):
+        chunk_size = struct.unpack_from("<I", content, offset + 4)[0]
+        chunk_start = offset + 8
+        chunk_end = chunk_start + chunk_size
+        if content[offset:offset + 4] == b"data":
+            interleaved = [sample[0] for sample in struct.iter_unpack(
+                "<h", content[chunk_start:chunk_end]
+            )]
+            if info.channels == 1:
+                samples = interleaved
+            else:
+                samples = [
+                    round(sum(interleaved[index:index + info.channels]) / info.channels)
+                    for index in range(0, len(interleaved), info.channels)
+                ]
+            return info.sample_rate_hz, info.channels, samples
+        offset = chunk_end + (chunk_size % 2)
+    raise AssertionError("inspect_wav accepted a WAV without a data chunk")
+
+
+def _read_pcm16_mono(path: Path) -> tuple[int, list[int]]:
+    sample_rate, channels, samples = _read_pcm16(path)
+    if channels != 1:
+        raise StoryboardAudioError(
+            [ValidationIssue(
+                AudioErrorCode.INVALID_WAV,
+                str(path),
+                "dialogue post-processing requires mono PCM16 WAV audio",
+            )]
+        )
+    return sample_rate, samples
+
+
+def _resample_linear(
+    samples: list[int], source_rate: int, destination_rate: int
+) -> list[int]:
+    if source_rate == destination_rate or not samples:
+        return samples
+    output_length = max(1, round(len(samples) * destination_rate / source_rate))
+    scale = source_rate / destination_rate
+    output: list[int] = []
+    for output_index in range(output_length):
+        position = output_index * scale
+        left = min(math.floor(position), len(samples) - 1)
+        right = min(left + 1, len(samples) - 1)
+        fraction = position - left
+        output.append(round(samples[left] * (1.0 - fraction) + samples[right] * fraction))
+    return output
+
+
+def _trim_and_fade_samples(samples: list[int], sample_rate: int) -> list[int]:
+    if not samples or sample_rate <= 0:
+        return samples
+    peak = max(abs(sample) for sample in samples)
+    if peak <= 3:
+        return samples
+    gate = peak * 0.02
+    start = 0
+    while start < len(samples) and abs(samples[start]) < gate:
+        start += 1
+    end = len(samples) - 1
+    while end > start and abs(samples[end]) < gate:
+        end -= 1
+    if end <= start:
+        return samples
+    padding = round(sample_rate * 0.005)
+    start = max(0, start - padding)
+    end = min(len(samples) - 1, end + padding)
+    trimmed = samples[start:end + 1]
+    fade = min(round(sample_rate * 0.008), len(trimmed) // 2)
+    for index in range(fade):
+        gain = 0.5 * (1.0 - math.cos(math.pi * index / fade))
+        trimmed[index] = round(trimmed[index] * gain)
+        reverse_index = len(trimmed) - 1 - index
+        trimmed[reverse_index] = round(trimmed[reverse_index] * gain)
+    return trimmed
+
+
+def _join_phrase_samples(phrases: list[list[int]], sample_rate: int) -> list[int]:
+    pause = [0] * round(sample_rate * 0.08)
+    joined: list[int] = []
+    for index, phrase in enumerate(phrases):
+        if index:
+            joined.extend(pause)
+        joined.extend(phrase)
+    return joined
+
+
+def _write_pcm16_atomic(path: Path, samples: list[int], sample_rate: int) -> None:
+    data = struct.pack(f"<{len(samples)}h", *samples)
+    fmt = struct.pack("<HHIIHH", 1, 1, sample_rate, sample_rate * 2, 2, 16)
+    body = b"fmt " + struct.pack("<I", len(fmt)) + fmt
+    body += b"data" + struct.pack("<I", len(data)) + data
+    content = b"RIFF" + struct.pack("<I", len(body) + 4) + b"WAVE" + body
+    temporary = path.with_name(path.name + ".part")
+    try:
+        with temporary.open("wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        inspect_wav(temporary)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def postprocess_dialogue_wav(source: Path, destination: Path) -> WavInfo:
+    """Trim silence and fade the boundaries of canonical Raven output."""
+    sample_rate, samples = _read_pcm16_mono(source)
+    if sample_rate != 24_000:
+        raise StoryboardAudioError(
+            [ValidationIssue(
+                AudioErrorCode.INVALID_WAV,
+                str(source),
+                "Raven output must be mono at 24000 Hz",
+            )]
+        )
+    _write_pcm16_atomic(
+        destination, _trim_and_fade_samples(samples, sample_rate), sample_rate
+    )
+    return inspect_wav(destination)
+
+
+def condition_reference_wav(source: Path, destination: Path) -> WavInfo:
+    """Write a trimmed and conservatively normalized reference derivative."""
+    sample_rate, _, samples = _read_pcm16(source)
+    peak = max((abs(sample) for sample in samples), default=0)
+    if peak <= 3:
+        raise StoryboardAudioError(
+            [ValidationIssue(
+                AudioErrorCode.VOICE_INVALID,
+                str(source),
+                "reference audio is effectively silent",
+            )]
+        )
+    clipped = sum(abs(sample) >= 32_700 for sample in samples)
+    if clipped / len(samples) > 0.01:
+        raise StoryboardAudioError(
+            [ValidationIssue(
+                AudioErrorCode.VOICE_INVALID,
+                str(source),
+                "reference audio is severely clipped",
+            )]
+        )
+    gate = peak * 0.02
+    start = 0
+    while start < len(samples) and abs(samples[start]) < gate:
+        start += 1
+    end = len(samples) - 1
+    while end > start and abs(samples[end]) < gate:
+        end -= 1
+    trimmed = samples[start:end + 1]
+    magnitudes = sorted(abs(sample) for sample in trimmed)
+    p99 = magnitudes[math.floor((len(magnitudes) - 1) * 0.99)]
+    if p99 <= 3:
+        raise StoryboardAudioError(
+            [ValidationIssue(
+                AudioErrorCode.VOICE_INVALID,
+                str(source),
+                "reference speech level is too low",
+            )]
+        )
+    gain = max(1.0, min(12.0, (0.9 * 32_767) / p99))
+    conditioned = [
+        max(-32_768, min(32_767, round(sample * gain))) for sample in trimmed
+    ]
+    conditioned = _resample_linear(conditioned, sample_rate, 24_000)
+    _write_pcm16_atomic(destination, conditioned, 24_000)
+    return inspect_wav(destination)
 
 
 def sidecar_matches(audio_path: Path, sidecar_path: Path, fingerprint: str) -> bool:

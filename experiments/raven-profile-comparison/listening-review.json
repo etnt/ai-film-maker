@@ -1,0 +1,14 @@
+{
+  "reviewed_at": "2026-09-08",
+  "voice_id": "reginald-ashworth",
+  "corpus_lines": 5,
+  "selected_profile": "B",
+  "settings": {
+    "precision": "int8",
+    "temperature": 0.2,
+    "lsd_steps": 4,
+    "threads": 0,
+    "soften_commas": true
+  },
+  "verdict": "Profile B sounds the best!"
+}

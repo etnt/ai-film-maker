@@ -88,6 +88,8 @@ python3 tools/setup_raven.py --check-installation
 The installer builds in isolation and publishes a versioned installation under
 `~/Library/Caches/ai-video-generator/pocket-tts-raven/` only after a successful
 server health check. Normal storyboard runs never build or download models.
+The accepted production profile defaults to int8 weights, temperature `0.20`,
+four solver steps, automatic threads, and comma softening.
 
 Generate one line directly, or synthesize all selected storyboard dialogue:
 
@@ -98,6 +100,18 @@ python3 run_storyboard.py --storyboard ./Project/storyboard.json --voices-only
 python3 run_storyboard.py --storyboard ./Project/storyboard.json \
   --voices-only --shots shot-02,shot-03 --force-audio
 ```
+
+Generate a blinded quality/performance comparison between Raven's upstream
+profile and the four-step production candidate with one or more explicitly
+consented references:
+
+```bash
+python3 tools/compare_raven_profiles.py \
+  --voice character=./Project/voices/character.wav
+```
+
+Open `experiments/raven-profile-comparison/index.html` for the listening review;
+leave `profile-key.json` unopened until scoring is complete.
 
 To actually create the video clips in the storyboard you use the
 `run_storyboard.py` script that reads `storyboard.json` and produces
