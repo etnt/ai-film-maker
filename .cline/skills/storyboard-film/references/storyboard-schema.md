@@ -110,6 +110,8 @@ location is gone — moving the script must not change path resolution.
 3. Flags: `--dry-run` (print, submit nothing), `--shots ID[,ID…]`,
    `--refs-only` (only generate reference anchors), `--images-only`
    (anchors + start images, no clips), `--force-images`, `--base-dir`,
+  `--create-deck` (write one HTML page per selected shot to the storyboard
+  project's `deck/` directory using existing start images and video prompts),
    `--play` (print a shot-by-shot table read-through — synopsis, `Says:`
    dialogue, audio/SFX cues, end frames — then exit; nothing is generated,
    no API key needed, honors `--shots`),

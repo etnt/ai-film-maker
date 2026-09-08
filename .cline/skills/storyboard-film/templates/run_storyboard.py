@@ -18,6 +18,7 @@ Examples:
   python3 run_storyboard.py --dry-run            # preview, zero cost
   python3 run_storyboard.py --play               # table read-through: print
                                                  #   the storyboard shot by shot
+    python3 run_storyboard.py --create-deck        # browsable HTML shot deck
   python3 run_storyboard.py --refs-only          # only reference anchors
   python3 run_storyboard.py --images-only        # anchors + shot stills
   python3 run_storyboard.py                      # anchors + stills + clips
@@ -36,6 +37,7 @@ storyboard.json — the repository root in the standard layout). Override with
 
 import argparse
 import base64
+import html
 import json
 import mimetypes
 import os
@@ -43,6 +45,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -133,6 +136,131 @@ def play_storyboard(storyboard: dict, base: Path,
     print(rule)
     print("  End of read-through.")
     print(rule)
+
+
+def create_deck(storyboard: dict, base: Path, deck_dir: Path,
+                                selected: set[str] | None) -> None:
+        """Create one navigable HTML page per shot using its start image and
+        video prompt. Honors --shots and requires start images to exist."""
+        shots = [shot for shot in storyboard["shots"]
+                         if not selected or shot["id"] in selected]
+        if not shots:
+                die("no shots matched --shots for --create-deck")
+
+        deck_dir.mkdir(parents=True, exist_ok=True)
+        project_title = storyboard.get("project", {}).get(
+                "title", "Untitled storyboard")
+
+        for index, shot in enumerate(shots):
+                image_path = base / shot["start_image"]["output_file"]
+                if not image_path.exists():
+                        die(f"start image missing for deck: {image_path} "
+                                "(generate images first)")
+
+                video_cfg = shot["video"]
+                prompt = read_prompt_file(base / video_cfg["prompt_file"])
+                image_url = urllib.parse.quote(
+                        os.path.relpath(image_path, deck_dir).replace(os.sep, "/"),
+                        safe="/",
+                )
+                previous_href = (urllib.parse.quote(f"{shots[index - 1]['id']}.html")
+                                                 if index > 0 else None)
+                next_href = (urllib.parse.quote(f"{shots[index + 1]['id']}.html")
+                                         if index + 1 < len(shots) else None)
+                previous_link = (
+                        f'<a href="{previous_href}" rel="prev">&#8592; Previous</a>'
+                        if previous_href else '<span aria-disabled="true">&#8592; Previous</span>'
+                )
+                next_link = (
+                        f'<a href="{next_href}" rel="next">Next &#8594;</a>'
+                        if next_href else '<span aria-disabled="true">Next &#8594;</span>'
+                )
+                duration = video_cfg.get("duration")
+                metadata = [f"Shot {index + 1} of {len(shots)}"]
+                if duration is not None:
+                        metadata.append(f"{duration} seconds")
+                if video_cfg.get("model"):
+                        metadata.append(str(video_cfg["model"]))
+
+                page = f"""<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{html.escape(shot['id'])} - {html.escape(shot['title'])}</title>
+    <style>
+        :root {{ color-scheme: dark; font-family: "Avenir Next", Avenir, sans-serif; }}
+        * {{ box-sizing: border-box; }}
+        body {{
+            margin: 0; min-height: 100vh; color: #e8f1ff; background: #061426;
+            background-image: linear-gradient(135deg, #0b2744 0%, #061426 58%, #020914 100%);
+        }}
+        header, main {{ width: min(1500px, calc(100% - 40px)); margin-inline: auto; }}
+        header {{
+            min-height: 92px; display: flex; align-items: center;
+            justify-content: space-between; gap: 24px; border-bottom: 1px solid #244664;
+        }}
+        .project {{ color: #84b8df; font-size: 0.78rem; font-weight: 700; text-transform: uppercase; }}
+        nav {{ display: flex; gap: 10px; }}
+        nav a, nav span {{
+            min-width: 112px; padding: 10px 14px; border: 1px solid #315b7c;
+            color: #d9edff; text-align: center; text-decoration: none; background: #0c2942;
+        }}
+        nav a:hover, nav a:focus-visible {{ border-color: #62b5e5; background: #123956; }}
+        nav span {{ color: #58758d; border-color: #1d3448; background: transparent; }}
+        main {{ display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.65fr); gap: 32px; padding-block: 32px; }}
+        figure {{ margin: 0; align-self: start; }}
+        img {{
+            display: block; width: 100%; max-height: calc(100vh - 156px); object-fit: contain;
+            border: 1px solid #315b7c; background: #020914; box-shadow: 0 24px 70px #0009;
+        }}
+        article {{ padding: 6px 0 48px; }}
+        .shot-id {{ color: #57c4df; font-size: 0.78rem; font-weight: 800; text-transform: uppercase; }}
+        h1 {{ margin: 8px 0 10px; font: 600 clamp(2rem, 5vw, 4.5rem)/1.02 Georgia, serif; }}
+        .meta {{ margin: 0 0 28px; color: #7fa5c1; font-size: 0.84rem; }}
+        .synopsis {{ color: #c9dded; font: 1.08rem/1.65 Georgia, serif; }}
+        h2 {{ margin: 34px 0 12px; color: #84b8df; font-size: 0.78rem; text-transform: uppercase; }}
+        pre {{
+            margin: 0; padding: 20px; overflow-wrap: anywhere; white-space: pre-wrap;
+            color: #dcecff; background: #081d31; border-left: 3px solid #43a7ce;
+            font: 0.92rem/1.65 "SFMono-Regular", Consolas, monospace;
+        }}
+        @media (max-width: 850px) {{
+            header {{ align-items: flex-start; flex-direction: column; padding-block: 20px; }}
+            main {{ grid-template-columns: 1fr; padding-top: 22px; }}
+            img {{ max-height: none; }}
+        }}
+        @media (max-width: 520px) {{
+            header, main {{ width: min(100% - 24px, 1500px); }}
+            nav {{ width: 100%; }} nav a, nav span {{ flex: 1; min-width: 0; }}
+        }}
+    </style>
+</head>
+<body>
+    <header>
+        <div class="project">{html.escape(project_title)}</div>
+        <nav aria-label="Shot navigation">{previous_link}{next_link}</nav>
+    </header>
+    <main>
+        <figure><img src="{image_url}" alt="Start frame for {html.escape(shot['title'])}"></figure>
+        <article>
+            <div class="shot-id">{html.escape(shot['id'])}</div>
+            <h1>{html.escape(shot['title'])}</h1>
+            <p class="meta">{html.escape(' / '.join(metadata))}</p>
+            <p class="synopsis">{html.escape(shot.get('synopsis', ''))}</p>
+            <h2>Video description</h2>
+            <pre>{html.escape(prompt.rstrip())}</pre>
+        </article>
+    </main>
+</body>
+</html>
+"""
+                output_path = deck_dir / f"{shot['id']}.html"
+                output_path.write_text(page, encoding="utf-8")
+                log(f"deck page saved: {output_path}")
+
+        first_page = deck_dir / f"{shots[0]['id']}.html"
+        log(f"deck ready: {first_page}")
 
 
 def sniff_image_mime(raw: bytes) -> str | None:
@@ -401,6 +529,10 @@ def main(argv: list[str] | None = None) -> None:
                              "by shot (synopsis, dialogue and audio cues from "
                              "each shot's video prompt) for review, then exit; "
                              "nothing is generated and no API key is needed")
+    parser.add_argument("--create-deck", action="store_true",
+                        help="create a dark blue HTML review deck in the "
+                             "storyboard project's deck/ directory, then exit; "
+                             "requires existing start images but no API key")
     parser.add_argument("--dry-run", action="store_true",
                         help="print what would be generated, submit nothing")
     parser.add_argument("--fail-fast", action="store_true",
@@ -409,7 +541,8 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     api_key = args.api_key or os.environ.get("OPENROUTER_API_KEY")
-    if not api_key and not args.dry_run and not args.play:
+    if not api_key and not args.dry_run and not args.play \
+            and not args.create_deck:
         die("No API key found. Set the OPENROUTER_API_KEY environment variable "
             "or pass --api-key.")
 
@@ -443,6 +576,10 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.play:
         play_storyboard(storyboard, base, selected)
+        return
+
+    if args.create_deck:
+        create_deck(storyboard, base, storyboard_path.parent / "deck", selected)
         return
 
     if args.dry_run:

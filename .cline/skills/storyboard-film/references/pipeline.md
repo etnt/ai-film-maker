@@ -107,9 +107,10 @@ python3 <project>/run_storyboard.py --play         # 0) table read-through (zero
 python3 <project>/run_storyboard.py --dry-run      # 1) preview, zero cost
 python3 <project>/run_storyboard.py --refs-only    # 2) reference anchors
 python3 <project>/run_storyboard.py --images-only  # 3) all start images
-# 4) HUMAN/VISION REVIEW of images/ against the anchors and each other;
+python3 <project>/run_storyboard.py --create-deck  # 4) HTML review deck (zero cost, no API key)
+# 5) HUMAN/VISION REVIEW of images/ against the anchors and each other;
 #    re-roll offenders with --shots/--force-images before proceeding
-python3 <project>/run_storyboard.py                # 5) clips
+python3 <project>/run_storyboard.py                # 6) clips
 python3 <project>/run_storyboard.py --shots shot-04 --force-images  # re-roll one still
 ```
 
@@ -121,6 +122,12 @@ and tick off the Stage 1 dialogue inventory before spending anything.
 **Still-review gate: never render clips before the stills are approved.** A
 wrong face caught at the image stage costs a $0.035 re-roll; caught after
 clip generation it costs $0.64 per clip (plus a re-render).
+
+`--create-deck` writes one dark blue HTML page per shot to the project's
+`deck/` directory. Each page combines the existing start image, synopsis and
+full video prompt, with previous/next links for sequential review. It honors
+`--shots`, needs no API key, and reports an error when a required start image
+or video prompt is missing.
 
 The runner generates reference anchors first, then each missing start image
 with its `input_references` identity locks, then invokes `generate_video.py`

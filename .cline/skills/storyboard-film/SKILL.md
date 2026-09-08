@@ -65,8 +65,9 @@ and record the delta in this skill (see "Improving this skill" below).
 A project directory (one per film) containing `storyboard.md`,
 `storyboard.json`, `prompts/` (all per-shot prompts plus every reference-anchor
 prompt named by `project.reference_images`), `run_storyboard.py`, then generated
-`images/` and `clips/` plus `bom.md`. Default output is the full package; if the
-user only wants estimates, produce stages 1–5 and stop before generation.
+`images/`, optional HTML review `deck/`, and `clips/` plus `bom.md`. Default
+output is the full package; if the user only wants estimates, produce stages
+1–5 and stop before generation.
 
 ## Improving this skill
 
