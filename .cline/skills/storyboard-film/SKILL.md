@@ -1,16 +1,16 @@
 ---
-name: openrouter-storyboard-film
-description: "Turn source text (a scene, short story, or script) into a fully automated OpenRouter AI-video production package: shot-by-shot storyboard, per-shot start-image and video prompt files, a machine-readable storyboard.json that drives a batch runner (start images via the OpenRouter Image API, clips via generate_video.py image-to-video), a cost/time BOM verified against the live Models API, and final clip concatenation. TRIGGER when the user wants to storyboard a scene or story for AI video generation, batch-generate video clips from prompts, estimate AI video generation cost and time, structure a multi-shot film as JSON for automation, use the repo's generate_video.py at scale, verify model pricing/duration constraints before committing, or make sure a story's spoken dialogue survives verbatim into the generated clips (dialogue inventory + zero-cost read-through audit). Use the sibling `video` and `image` skills for prompt craft depth; this skill owns the production pipeline. SKIP for one-off single prompts with no batch pipeline, for Kling-specific multi-shot scripting (use kling.ai-custom-multi-shots-scriptwriting), or for fictional adaptation with publishing copy (use ai-fictive-story-films)."
+name: storyboard-film
+description: "Turn source text (a scene, short story, or script) into a fully automated AI-video production package: shot-by-shot storyboard, per-shot start-image and video prompt files, a machine-readable storyboard.json that drives a batch runner (start images via the OpenRouter Image API, clips via generate_video.py image-to-video), a cost/time BOM verified against the live Models API, and final clip concatenation. TRIGGER when the user wants to storyboard a scene or story for AI video generation, batch-generate video clips from prompts, estimate AI video generation cost and time, structure a multi-shot film as JSON for automation, use the repo's generate_video.py at scale, verify model pricing/duration constraints before committing, or make sure a story's spoken dialogue survives verbatim into the generated clips (dialogue inventory + zero-cost read-through audit). Use the sibling `video` and `image` skills for prompt craft depth; this skill owns the production pipeline. SKIP for one-off single prompts with no batch pipeline, for Kling-specific multi-shot scripting (use kling.ai-custom-multi-shots-scriptwriting), or for fictional adaptation with publishing copy (use ai-fictive-story-films)."
 ---
 
-# OpenRouter storyboard-to-film pipeline
+# Storyboard-to-film pipeline
 
 Turn a piece of source text into a finished short film assembled from
 AI-generated clips, with every artifact machine-readable so the whole
 production can be regenerated or re-rolled with one command.
 
 The reference implementation is the `The-Repairman` project in the
-`generate-video` repository: source scene → 11-shot storyboard → 22 prompt
+`ai-video-generator` repository: source scene → 11-shot storyboard → 22 prompt
 files → `storyboard.json` → automated start-image + clip generation → BOM.
 
 ## The six iron rules (learned in production)

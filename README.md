@@ -20,7 +20,7 @@ Both use **only the Python standard library** — no packages to install (Python
 
 ```bash
 git clone --recurse-submodules https://github.com/etnt/ai-video-generator.git
-cd generate-video
+cd ai-video-generator
 export OPENROUTER_API_KEY=sk-or-v1-...   # https://openrouter.ai/settings/keys
 ```
 
@@ -32,7 +32,7 @@ git submodule update --init --recursive
 
 This pulls in `vendor/visual-skills` — the sibling `video` and `image`
 prompt-craft skills (CC BY 4.0, see `vendor/visual-skills/NOTICE`) that the
-`openrouter-storyboard-film` Cline skill defers to for dramaturgy and model
+`storyboard-film` Cline skill defers to for dramaturgy and model
 syntax. They are exposed to Cline via the symlinks in `.cline/skills/`
 (`video`, `image` → `vendor/visual-skills/…`). Without the submodule, those
 two skills will be missing; the storyboard skill itself still works.
@@ -46,7 +46,7 @@ You don't write a storyboard by hand — in Cline, just ask, e.g.:
 > Create a storyboard according to the text in `The-Repairman/the-repairman.txt`,
 > with a cost BOM — don't generate anything yet.
 
-This triggers the bundled `openrouter-storyboard-film` skill, which turns the
+This triggers the bundled `storyboard-film` skill, which turns the
 source text into a complete production package in a project directory
 (`The-Repairman/` is a finished example):
 
