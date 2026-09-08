@@ -1,0 +1,3 @@
+[submodule "vendor/visual-skills"]
+	path = vendor/visual-skills
+	url = https://github.com/etnt/visual-skills.git

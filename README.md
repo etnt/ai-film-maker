@@ -10,8 +10,24 @@ Both use **only the Python standard library** — no packages to install (Python
 ## Setup
 
 ```bash
+git clone --recurse-submodules https://github.com/etnt/generate-video.git
+cd generate-video
 export OPENROUTER_API_KEY=sk-or-v1-...   # https://openrouter.ai/settings/keys
 ```
+
+Already cloned without `--recurse-submodules`? One command fixes it:
+
+```bash
+git submodule update --init --recursive
+```
+
+This pulls in `vendor/visual-skills` — the sibling `video` and `image`
+prompt-craft skills (CC BY 4.0, see `vendor/visual-skills/NOTICE`) that the
+`openrouter-storyboard-film` Cline skill defers to for dramaturgy and model
+syntax. They are exposed to Cline via the symlinks in `.cline/skills/`
+(`video`, `image` → `vendor/visual-skills/…`). Without the submodule, those
+two skills will be missing; the storyboard skill itself still works.
+(Windows: symlinks need `git config --global core.symlinks true` and Developer Mode.)
 
 ## Single clip: `generate_video.py`
 

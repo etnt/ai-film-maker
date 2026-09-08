@@ -50,7 +50,9 @@ files → `storyboard.json` → automated start-image + clip generation → BOM.
    live-verification commands, BOM template.
 
 For prompt-craft depth (dramaturgy, camera vocabulary, model-specific syntax),
-read the sibling skills `video` and `image` (`~/git/visual-skills/`) — this
+read the sibling skills `video` and `image` (vendored in this repo at
+`vendor/visual-skills/` and exposed to Cline via the symlinks in
+`.cline/skills/`) — this
 skill's standards are a distilled subset; defer to theirs when they conflict
 and record the delta in this skill (see "Improving this skill" below).
 
