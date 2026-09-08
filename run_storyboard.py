@@ -251,7 +251,7 @@ def generate_reference_anchors(storyboard: dict, api_key: str, base: Path,
         if out_path.exists() and not force:
             log(f"[ref:{key}] anchor exists: {out_path}")
             continue
-        prompt = (base / entry["prompt_file"]).read_text(encoding="utf-8")
+        prompt = read_prompt_file(base / entry["prompt_file"])
         payload = {
             "model": image_model or entry.get("model",
                                               "bytedance-seed/seedream-5-0-lite"),

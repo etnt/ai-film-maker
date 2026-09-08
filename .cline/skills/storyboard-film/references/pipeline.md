@@ -49,10 +49,14 @@ Per shot, two self-contained files following `prompt-standards.md`:
   (within Stage 4 model limits), not the words.
 Plus `style-guide.txt` — shared style + character bible (reference material;
 individual prompts must still be self-contained).
-Plus, when characters/sets recur, one **reference anchor prompt per anchor**
-(`ref-<key>.txt`): a character sheet or set sheet whose prompt names the
-identity source ("Reference 1 defines this character — keep … exactly
-identical"). See `prompt-standards.md` § Reference-image identity locking.
+Plus, when characters/sets recur, create one **reference anchor prompt per
+anchor** (`ref-<key>.txt`): a character sheet or set sheet whose prompt names
+the identity source ("Reference 1 defines this character — keep … exactly
+identical"). Every `project.reference_images.<key>.prompt_file` added in Stage
+3 must point to one of these files; do not leave reference prompts as unwritten
+JSON paths. `run_storyboard.py --refs-only` reads each prompt file before it can
+generate the corresponding anchor. See `prompt-standards.md` § Reference-image
+identity locking.
 
 ## Stage 3 — Assemble `storyboard.json`
 
@@ -92,6 +96,11 @@ polling). If the user only asked for estimates, stop here.
 **Read-through gate: never render clips before the dialogue audit passes.**
 A dropped or truncated line is invisible in the stills and only surfaces
 after you have paid for clips.
+
+Before running `--refs-only`, verify that every
+`project.reference_images.<key>.prompt_file` exists and contains the complete
+standalone character/set-sheet prompt created in Stage 2. The switch generates
+images from those prompt files; it does not synthesize missing prompts.
 
 ```bash
 python3 <project>/run_storyboard.py --play         # 0) table read-through (zero cost, no API key)

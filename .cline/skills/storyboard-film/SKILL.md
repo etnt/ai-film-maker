@@ -10,16 +10,20 @@ AI-generated clips, with every artifact machine-readable so the whole
 production can be regenerated or re-rolled with one command.
 
 The reference implementation is the `The-Repairman` project in the
-`ai-video-generator` repository: source scene → 11-shot storyboard → 22 prompt
-files → `storyboard.json` → automated start-image + clip generation → BOM.
+`ai-video-generator` repository: source scene → 11-shot storyboard → per-shot
+and reference-anchor prompt files → `storyboard.json` → automated start-image
++ clip generation → BOM.
 
 ## The six iron rules (learned in production)
 
 1. **`storyboard.json` is the single source of truth.** Every shot groups its
    prompt files, start image, output clip, model and parameters. Human docs
    (storyboard.md) reference it; never fork the information.
-2. **Prompt files are self-contained.** Each file works standalone when passed
-   to a generator: style + identity + action in one file, no assembly needed.
+2. **Prompt files are self-contained and complete.** Each file works standalone
+   when passed to a generator: style + identity + action in one file, no
+   assembly needed. Create every prompt file referenced by `storyboard.json`,
+   including one `ref-<key>.txt` for every `project.reference_images` entry;
+   `run_storyboard.py --refs-only` reads those files to generate the anchors.
 3. **Source dialogue is carried, never compressed.** Every spoken line in the
    source text appears verbatim in exactly one shot's video prompt (`Says:`
    line); clip durations are sized to the speech — never paraphrase or trim
@@ -59,9 +63,10 @@ and record the delta in this skill (see "Improving this skill" below).
 ## Output
 
 A project directory (one per film) containing `storyboard.md`,
-`storyboard.json`, `prompts/`, `run_storyboard.py`, then generated `images/`
-and `clips/` plus `bom.md`. Default output is the full package; if the user
-only wants estimates, produce stages 1–5 and stop before generation.
+`storyboard.json`, `prompts/` (all per-shot prompts plus every reference-anchor
+prompt named by `project.reference_images`), `run_storyboard.py`, then generated
+`images/` and `clips/` plus `bom.md`. Default output is the full package; if the
+user only wants estimates, produce stages 1–5 and stop before generation.
 
 ## Improving this skill
 

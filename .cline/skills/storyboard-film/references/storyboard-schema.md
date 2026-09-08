@@ -37,7 +37,9 @@ runner: `templates/run_storyboard.py` (copy both into the project directory).
   `"<key>": {"prompt_file", "output_file", "model", "aspect_ratio",
   "input_images": [{"image": "<path>"}]}` — anchors are generated first
   (before any shot image) and are themselves allowed to be derived
-  image-to-image from an approved still via `input_images`.
+  image-to-image from an approved still via `input_images`. For every map
+  entry, `prompt_file` is required and must point to an existing, complete
+  reference-anchor prompt created with the rest of the project prompts.
 - Per-shot `start_image.references` (optional): list of
   `{"ref": "<anchor key>", "role": "Reference N defines <SUBJECT>: keep
   ... exactly identical."}`. The runner resolves the anchor, attaches it as
@@ -93,7 +95,9 @@ location is gone — moving the script must not change path resolution.
 
 0. **Reference anchors**: before any shot, every entry in
    `project.reference_images` is generated if missing (or `--force-images`),
-   including its own `input_images` when configured.
+  by reading its required `prompt_file`, including its own `input_images` when
+  configured. `--refs-only` does not create prompt text; a missing prompt file
+  is an invalid/incomplete production package.
 1. **Start image**: if missing (or `--force-images`), POST the image prompt to
    `https://openrouter.ai/api/v1/images` with `{model, prompt (+ binding
    reference-role block), aspect_ratio}` plus `input_references` (base64
