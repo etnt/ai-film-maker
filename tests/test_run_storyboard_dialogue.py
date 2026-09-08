@@ -46,14 +46,20 @@ class RunStoryboardDialogueTests(unittest.TestCase):
                             "id": "shot-01-line-01",
                             "character": "speaker",
                             "text": "Ready.",
+                            "start_seconds": 0.25,
                             "output_file": "Project/audio/dialogue/line.wav",
                         }
                     ],
-                    "audio": {"mode": "postproduction"},
+                    "audio": {
+                        "mode": "postproduction",
+                        "mix_file": "Project/audio/mixes/shot-01.wav",
+                        "output_file": "Project/clips/final/shot-01.mp4",
+                    },
                     "video": {
                         "audio": False,
                         "duration": 3,
                         "prompt_file": "Project/prompts/shot.txt",
+                        "output_file": "Project/clips/raw/shot-01.mp4",
                     },
                 }
             ],
@@ -127,6 +133,89 @@ class RunStoryboardDialogueTests(unittest.TestCase):
             "speaker-v1", (self.project / "voices" / "voice.wav").resolve()
         )
         self.assertIn("1 generated, 0 reused", output.getvalue())
+
+    def test_audio_only_generates_dialogue_and_mix_without_openrouter_key(self) -> None:
+        generation = SimpleNamespace(generated=1, reused=0)
+        mix = SimpleNamespace(
+            reused=False,
+            output_path=self.project / "audio" / "mixes" / "shot-01.wav",
+        )
+        with (
+            mock.patch.dict("os.environ", {}, clear=True),
+            mock.patch.object(
+                run_storyboard, "generate_managed_dialogue", return_value=generation
+            ) as generate,
+            mock.patch.object(run_storyboard, "build_shot_mix", return_value=mix) as build,
+        ):
+            run_storyboard.main(
+                [
+                    "--storyboard", str(self.storyboard_path),
+                    "--base-dir", str(self.base),
+                    "--audio-only",
+                ]
+            )
+
+        generate.assert_called_once()
+        build.assert_called_once_with(self.storyboard["shots"][0], self.base.resolve())
+
+    def test_mix_audio_builds_and_muxes_existing_assets_without_generation(self) -> None:
+        mix_path = self.project / "audio" / "mixes" / "shot-01.wav"
+        mix = SimpleNamespace(output_path=mix_path, reused=True)
+        mux = SimpleNamespace(
+            reused=False,
+            output_path=self.project / "clips" / "final" / "shot-01.mp4",
+        )
+        with (
+            mock.patch.dict("os.environ", {}, clear=True),
+            mock.patch.object(run_storyboard, "build_shot_mix", return_value=mix) as build,
+            mock.patch.object(run_storyboard, "mux_shot_video", return_value=mux) as mux_video,
+            mock.patch.object(run_storyboard, "generate_managed_dialogue") as generate,
+            mock.patch.object(run_storyboard, "generate_reference_anchors") as references,
+            mock.patch.object(run_storyboard, "render_clip") as render,
+        ):
+            run_storyboard.main(
+                [
+                    "--storyboard", str(self.storyboard_path),
+                    "--base-dir", str(self.base),
+                    "--mix-audio",
+                ]
+            )
+
+        build.assert_called_once_with(self.storyboard["shots"][0], self.base.resolve())
+        mux_video.assert_called_once_with(
+            self.storyboard["shots"][0], self.base.resolve(), mix_path
+        )
+        generate.assert_not_called()
+        references.assert_not_called()
+        render.assert_not_called()
+
+    def test_deck_shows_dialogue_voice_timing_and_media_status(self) -> None:
+        image = self.project / "images" / "shot-01.png"
+        image.parent.mkdir()
+        image.write_bytes(b"image")
+        self.storyboard["shots"][0]["start_image"] = {
+            "output_file": "Project/images/shot-01.png"
+        }
+        self.storyboard["shots"][0]["title"] = "First shot"
+        dialogue = self.project / "audio" / "dialogue" / "line.wav"
+        dialogue.parent.mkdir(parents=True)
+        dialogue.write_bytes(b"wave")
+        dialogue.with_suffix(".json").write_text("{}", encoding="utf-8")
+        mix = self.project / "audio" / "mixes" / "shot-01.wav"
+        mix.parent.mkdir(parents=True)
+        mix.write_bytes(b"mix")
+
+        deck = self.project / "deck"
+        run_storyboard.create_deck(self.storyboard, self.base.resolve(), deck, None)
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+
+        self.assertIn("Dialogue &amp; audio", page)
+        self.assertIn("speaker-v1", page)
+        self.assertIn("0.25 s", page)
+        self.assertIn("Dialogue cached", page)
+        self.assertIn("Mix ready", page)
+        self.assertIn("Final clip missing", page)
+        self.assertIn("<audio controls", page)
 
 
 if __name__ == "__main__":

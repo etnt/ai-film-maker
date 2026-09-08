@@ -1,10 +1,12 @@
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from storyboard_audio import generate_dialogue_audio, raven_profile_for_storyboard
+from storyboard_media import build_shot_mix, mux_shot_video, probe_media
 from voice_providers.pocket_tts_raven import (
     PocketTtsRavenProvider,
     load_raven_installation,
@@ -25,8 +27,11 @@ class RavenIntegrationTests(unittest.TestCase):
             prompts.mkdir()
             reference = voices / reference_source.name
             shutil.copyfile(reference_source, reference)
-            (prompts / "shot.txt").write_text(
+            (prompts / "shot-01.txt").write_text(
                 'Says: "The signal is clean."\n', encoding="utf-8"
+            )
+            (prompts / "shot-02.txt").write_text(
+                'Says: "Hold the line."\n', encoding="utf-8"
             )
             storyboard = {
                 "project": {
@@ -47,14 +52,43 @@ class RavenIntegrationTests(unittest.TestCase):
                                 "id": "shot-01-line-01",
                                 "character": "speaker",
                                 "text": "The signal is clean.",
-                                "output_file": "Project/audio/dialogue/line.wav",
+                                "start_seconds": 0.5,
+                                "output_file": "Project/audio/dialogue/line-01.wav",
                             }
                         ],
-                        "audio": {"mode": "postproduction"},
+                        "audio": {
+                            "mode": "postproduction",
+                            "mix_file": "Project/audio/mixes/shot-01.wav",
+                            "output_file": "Project/clips/final/shot-01.mp4",
+                        },
                         "video": {
                             "audio": False,
                             "duration": 5,
-                            "prompt_file": "Project/prompts/shot.txt",
+                            "prompt_file": "Project/prompts/shot-01.txt",
+                            "output_file": "Project/clips/raw/shot-01.mp4",
+                        },
+                    },
+                    {
+                        "id": "shot-02",
+                        "dialogue": [
+                            {
+                                "id": "shot-02-line-01",
+                                "character": "speaker",
+                                "text": "Hold the line.",
+                                "start_seconds": 0.75,
+                                "output_file": "Project/audio/dialogue/line-02.wav",
+                            }
+                        ],
+                        "audio": {
+                            "mode": "postproduction",
+                            "mix_file": "Project/audio/mixes/shot-02.wav",
+                            "output_file": "Project/clips/final/shot-02.mp4",
+                        },
+                        "video": {
+                            "audio": False,
+                            "duration": 5,
+                            "prompt_file": "Project/prompts/shot-02.txt",
+                            "output_file": "Project/clips/raw/shot-02.mp4",
                         },
                     }
                 ],
@@ -87,10 +121,24 @@ class RavenIntegrationTests(unittest.TestCase):
                     project_dir=project,
                 )
 
-            self.assertEqual((first.generated, first.reused), (1, 0))
-            self.assertEqual((second.generated, second.reused), (0, 1))
-            self.assertTrue((project / "audio" / "dialogue" / "line.wav").is_file())
-            self.assertTrue((project / "audio" / "dialogue" / "line.json").is_file())
+            self.assertEqual((first.generated, first.reused), (2, 0))
+            self.assertEqual((second.generated, second.reused), (0, 2))
+            for shot in storyboard["shots"]:
+                raw_video = base / shot["video"]["output_file"]
+                raw_video.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(
+                    [
+                        "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "color=c=black:s=320x180:r=24:d=5", "-an", "-c:v",
+                        "libx264", "-pix_fmt", "yuv420p", "-y", str(raw_video),
+                    ],
+                    check=True,
+                )
+                mix = build_shot_mix(shot, base)
+                final = mux_shot_video(shot, base, mix.output_path)
+                probe = probe_media(final.output_path)
+                self.assertEqual((probe.video_streams, probe.audio_streams), (1, 1))
+                self.assertAlmostEqual(probe.duration_seconds, 5, delta=0.1)
 
 
 if __name__ == "__main__":

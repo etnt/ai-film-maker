@@ -56,6 +56,7 @@ from storyboard_audio import (
     raven_profile_for_storyboard,
     validate_storyboard_audio,
 )
+from storyboard_media import build_shot_mix, mux_shot_video
 from voice_providers.pocket_tts_raven import (
     PocketTtsRavenProvider,
     load_raven_installation,
@@ -85,6 +86,60 @@ def read_prompt_file(path: Path) -> str:
         return path.read_text(encoding="utf-8")
     except OSError as exc:
         die(f"cannot read prompt file {path}: {exc}")
+
+
+def deck_asset_url(path: Path, deck_dir: Path) -> str:
+    return urllib.parse.quote(
+        os.path.relpath(path.resolve(), deck_dir.resolve()).replace(os.sep, "/"),
+        safe="/",
+    )
+
+
+def deck_audio_section(storyboard: dict, shot: dict, base: Path,
+                       deck_dir: Path) -> str:
+    dialogue = shot.get("dialogue", [])
+    if not dialogue:
+        return ""
+    voices = storyboard.get("project", {}).get("voices", {})
+    lines = []
+    for line in dialogue:
+        output = (base / line["output_file"]).resolve()
+        cached = output.is_file() and output.with_suffix(".json").is_file()
+        character = str(line.get("character", "Unknown"))
+        voice_id = voices.get(character, {}).get("voice_id", "unassigned")
+        player = (f'<audio controls preload="metadata" '
+                  f'src="{deck_asset_url(output, deck_dir)}"></audio>'
+                  if output.is_file() else "")
+        lines.append(
+            '<li class="dialogue-line">'
+            f'<div class="line-meta"><strong>{html.escape(character)}</strong>'
+            f'<span>{html.escape(str(voice_id))}</span>'
+            f'<span>{float(line.get("start_seconds", 0)):g} s</span></div>'
+            f'<p>{html.escape(str(line.get("text", "")))}</p>'
+            f'<div class="asset-status">Dialogue {"cached" if cached else "missing"}</div>'
+            f'{player}</li>'
+        )
+
+    audio = shot.get("audio", {})
+    mix_value = audio.get("mix_file")
+    final_value = audio.get("output_file")
+    mix = (base / mix_value).resolve() if isinstance(mix_value, str) else None
+    final = (base / final_value).resolve() if isinstance(final_value, str) else None
+    mix_ready = bool(mix and mix.is_file())
+    final_ready = bool(final and final.is_file())
+    mix_player = (f'<audio controls preload="metadata" '
+                  f'src="{deck_asset_url(mix, deck_dir)}"></audio>'
+                  if mix_ready and mix is not None else "")
+    final_link = (f'<a class="asset-link" href="{deck_asset_url(final, deck_dir)}">'
+                  'Open final clip</a>' if final_ready and final is not None else "")
+    return (
+        '<section class="audio-review"><h2>Dialogue &amp; audio</h2>'
+        f'<ul>{"".join(lines)}</ul>'
+        '<div class="media-status">'
+        f'<span>Mix {"ready" if mix_ready else "missing"}</span>'
+        f'<span>Final clip {"ready" if final_ready else "missing"}</span>'
+        f'</div>{mix_player}{final_link}</section>'
+    )
 
 
 def play_storyboard(storyboard: dict, base: Path,
@@ -171,10 +226,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
 
                 video_cfg = shot["video"]
                 prompt = read_prompt_file(base / video_cfg["prompt_file"])
-                image_url = urllib.parse.quote(
-                        os.path.relpath(image_path, deck_dir).replace(os.sep, "/"),
-                        safe="/",
-                )
+                image_url = deck_asset_url(image_path, deck_dir)
                 previous_href = (urllib.parse.quote(f"{shots[index - 1]['id']}.html")
                                                  if index > 0 else None)
                 next_href = (urllib.parse.quote(f"{shots[index + 1]['id']}.html")
@@ -193,6 +245,8 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
                         metadata.append(f"{duration} seconds")
                 if video_cfg.get("model"):
                         metadata.append(str(video_cfg["model"]))
+                audio_section = deck_audio_section(
+                    storyboard, shot, base, deck_dir)
 
                 page = f"""<!doctype html>
 <html lang="en">
@@ -237,6 +291,14 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
             color: #dcecff; background: #081d31; border-left: 3px solid #43a7ce;
             font: 0.92rem/1.65 "SFMono-Regular", Consolas, monospace;
         }}
+        .audio-review ul {{ display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }}
+        .dialogue-line {{ padding: 14px 16px; border-left: 3px solid #43a7ce; background: #081d31; }}
+        .dialogue-line p {{ margin: 8px 0; color: #e8f1ff; font: 1rem/1.5 Georgia, serif; }}
+        .line-meta, .media-status {{ display: flex; flex-wrap: wrap; gap: 8px 16px; color: #84b8df; font-size: 0.78rem; }}
+        .asset-status {{ color: #7fa5c1; font-size: 0.78rem; }}
+        .media-status {{ margin: 14px 0 10px; padding-top: 12px; border-top: 1px solid #244664; }}
+        audio {{ width: 100%; height: 34px; margin-top: 10px; }}
+        .asset-link {{ display: inline-block; margin-top: 8px; color: #8fd8f0; }}
         @media (max-width: 850px) {{
             header {{ align-items: flex-start; flex-direction: column; padding-block: 20px; }}
             main {{ grid-template-columns: 1fr; padding-top: 22px; }}
@@ -260,6 +322,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
             <h1>{html.escape(shot['title'])}</h1>
             <p class="meta">{html.escape(' / '.join(metadata))}</p>
             <p class="synopsis">{html.escape(shot.get('synopsis', ''))}</p>
+            {audio_section}
             <h2>Video description</h2>
             <pre>{html.escape(prompt.rstrip())}</pre>
         </article>
@@ -495,6 +558,80 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
     return True
 
 
+def generate_managed_dialogue(storyboard: dict, base: Path,
+                              storyboard_path: Path,
+                              selected: set[str] | None,
+                              force: bool = False):
+    """Validate and synthesize one selected managed-voice batch."""
+    validation = validate_storyboard_audio(
+        storyboard,
+        base,
+        selected=selected,
+        project_dir=storyboard_path.parent,
+    )
+    profile = raven_profile_for_storyboard(storyboard, selected)
+    installation = load_raven_installation()
+    voices_dir = storyboard_path.parent / "voices" / ".raven-cache"
+    provider = PocketTtsRavenProvider(
+        installation=installation,
+        voices_dir=voices_dir,
+        settings=profile,
+    )
+    if provider.base_url is None:
+        voices = storyboard["project"]["voices"]
+        for voice_key in validation.voice_keys:
+            voice = voices[voice_key]
+            provider.stage_voice(
+                voice["voice_id"], (base / voice["reference_audio"]).resolve()
+            )
+    runtime = {
+        "engine_revision": installation.raven_revision,
+        "onnx_runtime_version": installation.onnx_runtime_version,
+        "model_manifest_sha256": installation.model_manifest_sha256,
+    }
+    with provider:
+        return generate_dialogue_audio(
+            storyboard,
+            base,
+            provider,
+            runtime=runtime,
+            selected=selected,
+            project_dir=storyboard_path.parent,
+            force=force,
+        )
+
+
+def selected_managed_shots(storyboard: dict,
+                           selected: set[str] | None) -> list[dict]:
+    return [
+        shot for shot in storyboard["shots"]
+        if (not selected or shot["id"] in selected)
+        and shot.get("dialogue")
+        and shot.get("audio", {}).get("mode") in {"postproduction", "conditioned"}
+    ]
+
+
+def build_selected_mixes(shots: list[dict], base: Path,
+                          force: bool = False) -> dict[str, Path]:
+    mixes: dict[str, Path] = {}
+    for shot in shots:
+        result = (build_shot_mix(shot, base, force=True) if force
+                  else build_shot_mix(shot, base))
+        status = "reused" if result.reused else "built"
+        log(f"[{shot['id']}] audio mix {status}: {result.output_path}")
+        mixes[shot["id"]] = result.output_path
+    return mixes
+
+
+def mux_selected_shots(shots: list[dict], base: Path,
+                       mixes: dict[str, Path], force: bool = False) -> None:
+    for shot in shots:
+        result = (mux_shot_video(shot, base, mixes[shot["id"]], force=True)
+                  if force else mux_shot_video(shot, base, mixes[shot["id"]]))
+        status = "reused" if result.reused else "built"
+        log(f"[{shot['id']}] final clip {status}: {result.output_path}")
+
+
 def main(argv: list[str] | None = None) -> None:
     script_dir = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(
@@ -552,6 +689,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--voices-only", action="store_true",
                         help="generate or reuse selected managed dialogue WAVs, "
                              "then exit; no OpenRouter API key required")
+    parser.add_argument("--audio-only", action="store_true",
+                        help="generate dialogue and exact-duration shot mixes, "
+                             "then exit; no OpenRouter API key required")
+    parser.add_argument("--clips-only", action="store_true",
+                        help="render raw visual clips without generating or "
+                             "mixing managed speech")
+    parser.add_argument("--mix-audio", action="store_true",
+                        help="build shot mixes and mux existing raw clips into "
+                             "final clips; no OpenRouter API key required")
     parser.add_argument("--force-audio", action="store_true",
                         help="regenerate selected dialogue WAVs even when their "
                              "fingerprints and sidecars match")
@@ -565,7 +711,8 @@ def main(argv: list[str] | None = None) -> None:
     api_key = args.api_key or os.environ.get("OPENROUTER_API_KEY")
     if not api_key and not args.dry_run and not args.play \
             and not args.create_deck and not args.validate_dialogue \
-            and not args.voices_only:
+            and not args.voices_only and not args.audio_only \
+            and not args.mix_audio:
         die("No API key found. Set the OPENROUTER_API_KEY environment variable "
             "or pass --api-key.")
 
@@ -591,6 +738,12 @@ def main(argv: list[str] | None = None) -> None:
     storyboard = load_storyboard(storyboard_path)
     reference_images = storyboard.get("project", {}).get("reference_images", {})
     selected = set(args.shots.split(",")) if args.shots else None
+    managed_shots = selected_managed_shots(storyboard, selected)
+    if args.video_duration is not None and managed_shots and any(
+            shot["video"].get("duration") != args.video_duration
+            for shot in managed_shots):
+        die("--video-duration cannot override managed-audio shot durations; "
+            "update each shot duration so dialogue timing and mixes validate")
 
     if args.validate_dialogue:
         try:
@@ -613,48 +766,47 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.voices_only:
         try:
-            validation = validate_storyboard_audio(
-                storyboard,
-                base,
-                selected=selected,
-                project_dir=storyboard_path.parent,
+            result = generate_managed_dialogue(
+                storyboard, base, storyboard_path, selected, args.force_audio
             )
-            profile = raven_profile_for_storyboard(storyboard, selected)
-            installation = load_raven_installation()
-            voices_dir = storyboard_path.parent / "voices" / ".raven-cache"
-            provider = PocketTtsRavenProvider(
-                installation=installation,
-                voices_dir=voices_dir,
-                settings=profile,
-            )
-            if provider.base_url is None:
-                voices = storyboard["project"]["voices"]
-                for voice_key in validation.voice_keys:
-                    voice = voices[voice_key]
-                    provider.stage_voice(
-                        voice["voice_id"], (base / voice["reference_audio"]).resolve()
-                    )
-            runtime = {
-                "engine_revision": installation.raven_revision,
-                "onnx_runtime_version": installation.onnx_runtime_version,
-                "model_manifest_sha256": installation.model_manifest_sha256,
-            }
-            with provider:
-                result = generate_dialogue_audio(
-                    storyboard,
-                    base,
-                    provider,
-                    runtime=runtime,
-                    selected=selected,
-                    project_dir=storyboard_path.parent,
-                    force=args.force_audio,
-                )
         except StoryboardAudioError as exc:
             die(f"dialogue generation failed:\n{exc}")
         print(
             f"Dialogue generation complete: {result.generated} generated, "
             f"{result.reused} reused."
         )
+        return
+
+    if args.audio_only or args.mix_audio:
+        if not managed_shots:
+            die("no selected postproduction or conditioned shots have dialogue")
+        try:
+            validate_storyboard_audio(
+                storyboard,
+                base,
+                selected=selected,
+                project_dir=storyboard_path.parent,
+            )
+            if args.dry_run:
+                for shot in managed_shots:
+                    log(f"[{shot['id']}] would build audio mix: "
+                        f"{base / shot['audio']['mix_file']}")
+                    if args.mix_audio:
+                        log(f"[{shot['id']}] would mux final clip: "
+                            f"{base / shot['audio']['output_file']}")
+                print("\nDry run: nothing was generated.", file=sys.stderr)
+                return
+            if args.audio_only:
+                result = generate_managed_dialogue(
+                    storyboard, base, storyboard_path, selected, args.force_audio
+                )
+                log(f"Dialogue generation complete: {result.generated} generated, "
+                    f"{result.reused} reused.")
+            mixes = build_selected_mixes(managed_shots, base)
+            if args.mix_audio:
+                mux_selected_shots(managed_shots, base, mixes)
+        except StoryboardAudioError as exc:
+            die(f"audio pipeline failed:\n{exc}")
         return
 
     if args.image_model:
@@ -670,7 +822,31 @@ def main(argv: list[str] | None = None) -> None:
         create_deck(storyboard, base, storyboard_path.parent / "deck", selected)
         return
 
-    if args.dry_run:
+    mixes: dict[str, Path] = {}
+    if managed_shots and not args.clips_only \
+            and not args.refs_only and not args.images_only:
+        try:
+            if args.dry_run:
+                validate_storyboard_audio(
+                    storyboard, base, selected=selected,
+                    project_dir=storyboard_path.parent,
+                )
+                for shot in managed_shots:
+                    log(f"[{shot['id']}] would generate dialogue and build mix: "
+                        f"{base / shot['audio']['mix_file']}")
+            else:
+                result = generate_managed_dialogue(
+                    storyboard, base, storyboard_path, selected, args.force_audio
+                )
+                log(f"Dialogue generation complete: {result.generated} generated, "
+                    f"{result.reused} reused.")
+                mixes = build_selected_mixes(managed_shots, base)
+        except StoryboardAudioError as exc:
+            die(f"audio pipeline failed:\n{exc}")
+
+    if args.clips_only:
+        log("Clips-only run: using existing start images.")
+    elif args.dry_run:
         for key, entry in reference_images.items():
             log(f"[ref:{key}] prompt: {base / entry['prompt_file']} -> "
                 f"{base / entry['output_file']}")
@@ -685,7 +861,16 @@ def main(argv: list[str] | None = None) -> None:
     for shot in storyboard["shots"]:
         if selected and shot["id"] not in selected:
             continue
-        if args.dry_run:
+        if args.clips_only:
+            start_image = base / shot["video"]["start_image"]
+            if not args.dry_run and not start_image.is_file():
+                failed_shots.append(shot["id"])
+                log(f"[{shot['id']}] ERROR: start image does not exist: {start_image}")
+                if args.fail_fast:
+                    die(f"stopping after first failure (--fail-fast); failed "
+                        f"shot: {failed_shots[0]}")
+                continue
+        elif args.dry_run:
             n_refs = len(shot["start_image"].get("references", []))
             log(f"[{shot['id']}] {shot['title']} (references: {n_refs})")
             log(f"  image prompt: {base / shot['start_image']['prompt_file']}")
@@ -695,17 +880,28 @@ def main(argv: list[str] | None = None) -> None:
                                  force=args.force_images,
                                  image_model=args.image_model)
         if not args.images_only:
-            if not render_clip(shot, base,
+            rendered = render_clip(shot, base,
                                ["--dry-run"] if args.dry_run else [],
                                args.dry_run,
                                video_model=args.video_model,
                                video_duration=args.video_duration,
                                video_resolution=args.video_resolution,
-                               video_aspect_ratio=args.video_aspect_ratio):
+                               video_aspect_ratio=args.video_aspect_ratio)
+            if not rendered:
                 failed_shots.append(shot["id"])
                 if args.fail_fast:
                     die(f"stopping after first failure (--fail-fast); failed "
                         f"shot: {failed_shots[0]}")
+            elif not args.dry_run and not args.clips_only \
+                    and shot["id"] in mixes:
+                try:
+                    mux_selected_shots([shot], base, mixes)
+                except StoryboardAudioError as exc:
+                    failed_shots.append(shot["id"])
+                    log(f"[{shot['id']}] ERROR: final mux failed:\n{exc}")
+                    if args.fail_fast:
+                        die(f"stopping after first failure (--fail-fast); failed "
+                            f"shot: {failed_shots[0]}")
 
     if args.images_only:
         print("Images-only run: clips were NOT rendered. Run again without "

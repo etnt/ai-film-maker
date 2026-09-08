@@ -3,7 +3,8 @@
 `storyboard.json` is the machine-readable single source of truth. Human docs
 reference it; the runner consumes it. Template: `templates/storyboard.json`;
 runner: `templates/run_storyboard.py`; offline audio contract:
-`templates/storyboard_audio.py` (copy all three into the project directory).
+`templates/storyboard_audio.py`; FFmpeg media pipeline:
+`templates/storyboard_media.py` (copy all four into the project directory).
 
 ## Top level
 
@@ -71,7 +72,12 @@ runner: `templates/run_storyboard.py`; offline audio contract:
       "output_file": "<project>/audio/dialogue/shot-01-line-01.wav"
     }
   ],
-  "audio": { "mode": "postproduction" },
+  "audio": {
+    "mode": "postproduction",
+    "ambience_file": "<project>/audio/ambience/shot-01.wav",
+    "mix_file": "<project>/audio/mixes/shot-01.wav",
+    "output_file": "<project>/clips/final/shot-01.mp4"
+  },
   "start_image": {
     "prompt_file": "<project>/prompts/shot-01-image.txt",
     "output_file": "<project>/images/shot-01.png",
@@ -86,7 +92,7 @@ runner: `templates/run_storyboard.py`; offline audio contract:
     "resolution": "1080p",
     "aspect_ratio": "16:9",
     "audio": true,
-    "output_file": "<project>/clips/shot-01.mp4",
+    "output_file": "<project>/clips/raw/shot-01.mp4",
     "command": "python3 generate_video.py -i <img> -f <prompt> -o <out> -m <model> --duration N --resolution R --aspect-ratio A"
   }
 }
@@ -99,7 +105,13 @@ Rules:
   are non-negative and ordered.
 - `audio.mode` is `native`, `postproduction`, or `conditioned`.
   `postproduction` requires `video.audio: false` so generated voices do not
-  compete with model-native speech.
+  compete with model-native speech. Managed shots use `audio.mix_file` for the
+  exact-duration PCM16 WAV and `audio.output_file` for the final voiced clip;
+  `audio.ambience_file` is optional. Keep `video.output_file` as the raw visual
+  clip so a visual reroll cannot overwrite an accepted final clip.
+- Managed dialogue is placed at `start_seconds` without time stretching.
+  Lines may not overlap unless `audio.allow_overlap` is true, and the last line
+  must leave the default 0.25-second tail margin.
 - `video.duration` must be a value the model actually supports (verify live).
 - `command` must stay in sync with the structured fields (the runner builds
   its own argv from the fields; `command` is the human-facing equivalent).
@@ -132,7 +144,11 @@ location is gone — moving the script must not change path resolution.
    `-i <start_image> -f <prompt_file> -o <output_file> -m <model>
    --duration N --resolution R --aspect-ratio A` (+ `--no-audio` when
    `audio: false`).
-3. Flags: `--dry-run` (print, submit nothing), `--shots ID[,ID…]`,
+3. **Managed audio**: synthesize cached dialogue WAVs, build a 48 kHz stereo
+  shot mix with FFmpeg, and mux it with the raw video while copying the video
+  stream and encoding one AAC audio stream. Mix and mux sidecars fingerprint
+  every input and preserve the exact FFmpeg argv.
+4. Flags: `--dry-run` (print, submit nothing), `--shots ID[,ID…]`,
    `--refs-only` (only generate reference anchors), `--images-only`
    (anchors + start images, no clips), `--force-images`, `--base-dir`,
   `--create-deck` (write one HTML page per selected shot to the storyboard
@@ -143,6 +159,11 @@ location is gone — moving the script must not change path resolution.
   `--validate-dialogue` (offline validation of voice references, consent,
   settings, dialogue IDs/text/timing, prompt parity, and output paths; no API
   key or Raven runtime required),
+  `--voices-only` (synthesize/reuse dialogue WAVs), `--audio-only` (synthesize
+  dialogue and build mixes), `--clips-only` (render raw visual clips only),
+  `--mix-audio` (build/reuse mixes and mux existing raw clips), and
+  `--force-audio` (force dialogue resynthesis; downstream media still reuses
+  matching content fingerprints),
    `--image-model/--video-model/--video-duration/--video-resolution/
    --video-aspect-ratio` (override the structured fields for one run;
    overrides must still respect the model's live constraints),

@@ -656,7 +656,24 @@ Exit criterion: the selected profile is intelligible and recognizably stable
 across short, long, punctuated, and emotionally varied lines without runaway
 outputs or truncated cache artifacts.
 
-### Phase 4: Storyboard audio and video integration
+### Phase 4: Storyboard audio and video integration (complete)
+
+Implemented in `storyboard_media.py`, `run_storyboard.py`, and the matching
+storyboard-film templates. The media layer now validates non-overlapping line
+placement and a 0.25-second tail margin, produces exact-duration 48 kHz stereo
+PCM16 mixes, fingerprints every input in atomic sidecars, and reuses unchanged
+outputs. Final muxing maps exactly one raw video stream and one mix stream,
+copies video when possible, encodes AAC audio, and validates stream counts and
+duration with ffprobe.
+
+The runner exposes `--audio-only`, `--clips-only`, and `--mix-audio`; normal
+managed-voice runs synthesize dialogue before paid visual generation and mux
+only after the raw clip succeeds. Review-deck pages show each line's character,
+voice ID, start time, dialogue cache state, playable audio, mix state, and final
+clip state. Offline tests cover overlap/tail failures, exact duration, sidecar
+reuse, and a two-shot sequence. The opt-in native integration test also passed
+with one accepted Raven voice synthesized across two shots, followed by real
+FFmpeg mix and mux validation.
 
 - Build duration-correct shot mixes with FFmpeg.
 - Render managed-voice shots with video-native dialogue disabled.
@@ -745,7 +762,8 @@ first-audio latency, total generation time, real-time factor, and peak memory.
 
 ## Recommended Next Deliverable
 
-Phases 0 through 3 are complete. Profile B is the frozen production default
-after blinded listening acceptance. The next deliverable is Phase 4 storyboard
-audio/video integration: duration-correct shot mixes, muxing, review-deck audio
-status, and one complete multi-shot dialogue sequence.
+Phases 0 through 4 are complete. Profile B is the frozen production default
+after blinded listening acceptance, and the managed-voice pipeline now carries
+that identity through deterministic per-shot mixes and final clips. The next
+deliverable is Phase 5 packaging and optional FFI evaluation, beginning with
+the model-license and distribution review.

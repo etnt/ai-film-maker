@@ -38,6 +38,8 @@ class AudioErrorCode(str, Enum):
     STARTUP_TIMEOUT = "startup_timeout"
     REQUEST_TIMEOUT = "request_timeout"
     SYNTHESIS_FAILURE = "synthesis_failure"
+    TIMING_INVALID = "timing_invalid"
+    MEDIA_TOOL_MISSING = "media_tool_missing"
     OUTPUT_TOO_LONG = "output_too_long"
     INVALID_WAV = "invalid_wav"
     SHUTDOWN_TIMEOUT = "shutdown_timeout"
