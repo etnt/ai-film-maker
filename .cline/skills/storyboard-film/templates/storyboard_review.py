@@ -1,0 +1,293 @@
+"""Local HTTP review loop for storyboard audio mixing."""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+import secrets
+import threading
+import urllib.parse
+import webbrowser
+from http import HTTPStatus
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from storyboard_audio import (
+    MAX_MIX_GAIN_DB,
+    MIN_MIX_GAIN_DB,
+    StoryboardAudioError,
+    validate_storyboard_audio,
+)
+from storyboard_media import build_shot_mix, mux_shot_video
+
+MAX_REQUEST_BYTES = 64 * 1024
+PATCH_FIELDS = frozenset({"start_seconds", "end_seconds", "gain_db"})
+
+
+class ReviewRequestError(ValueError):
+    pass
+
+
+def _number(value: object, field: str, minimum: float, maximum: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or not minimum <= float(value) <= maximum:
+        raise ReviewRequestError(
+            f"{field} must be a finite number between {minimum:g} and {maximum:g}"
+        )
+    return float(value)
+
+
+def _update_layer(target: dict[str, Any], patch: object, duration: float,
+                  location: str) -> None:
+    if not isinstance(patch, dict):
+        raise ReviewRequestError(f"{location} must be an object")
+    unknown = sorted(set(patch) - PATCH_FIELDS - {"id"})
+    if unknown:
+        raise ReviewRequestError(f"{location} has unknown fields: {', '.join(unknown)}")
+    if "start_seconds" in patch:
+        target["start_seconds"] = _number(
+            patch["start_seconds"], f"{location}.start_seconds", 0.0, duration
+        )
+    if "gain_db" in patch:
+        gain = _number(
+            patch["gain_db"], f"{location}.gain_db", MIN_MIX_GAIN_DB, MAX_MIX_GAIN_DB
+        )
+        if gain == 0.0:
+            target.pop("gain_db", None)
+        else:
+            target["gain_db"] = gain
+    if "end_seconds" in patch:
+        end = patch["end_seconds"]
+        if end is None:
+            target.pop("end_seconds", None)
+        else:
+            target["end_seconds"] = _number(
+                end, f"{location}.end_seconds", 0.0, duration
+            )
+
+
+def _update_identified_layers(targets: object, patches: object, duration: float,
+                              location: str) -> None:
+    if not isinstance(targets, list) or not isinstance(patches, list):
+        raise ReviewRequestError(f"{location} must be an array")
+    by_id = {
+        entry.get("id"): entry for entry in targets
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+    }
+    seen: set[str] = set()
+    for index, patch in enumerate(patches):
+        item_location = f"{location}[{index}]"
+        if not isinstance(patch, dict) or not isinstance(patch.get("id"), str):
+            raise ReviewRequestError(f"{item_location}.id must identify an existing layer")
+        layer_id = patch["id"]
+        if layer_id in seen:
+            raise ReviewRequestError(f"{item_location}.id is duplicated")
+        seen.add(layer_id)
+        target = by_id.get(layer_id)
+        if target is None:
+            raise ReviewRequestError(f"{item_location}.id is unknown: {layer_id}")
+        _update_layer(target, patch, duration, item_location)
+
+
+def apply_review_patch(storyboard: Mapping[str, Any], shot_id: str,
+                       payload: object) -> dict[str, Any]:
+    """Return a copied storyboard with a constrained audio-review patch applied."""
+    if not isinstance(payload, dict):
+        raise ReviewRequestError("request body must be an object")
+    unknown = sorted(set(payload) - {"dialogue", "ambience", "sfx"})
+    if unknown:
+        raise ReviewRequestError(f"request has unknown fields: {', '.join(unknown)}")
+
+    updated = copy.deepcopy(storyboard)
+    shot = next(
+        (item for item in updated.get("shots", []) if item.get("id") == shot_id),
+        None,
+    )
+    if shot is None:
+        raise ReviewRequestError(f"unknown shot id: {shot_id}")
+    duration_value = shot.get("video", {}).get("duration")
+    duration = _number(duration_value, f"shots.{shot_id}.video.duration", 0.001, 86_400.0)
+
+    if "dialogue" in payload:
+        _update_identified_layers(
+            shot.get("dialogue", []), payload["dialogue"], duration, "dialogue"
+        )
+    if "sfx" in payload:
+        _update_identified_layers(
+            shot.get("audio", {}).get("sfx", []), payload["sfx"], duration, "sfx"
+        )
+    if "ambience" in payload:
+        ambience = payload["ambience"]
+        if not isinstance(ambience, dict):
+            raise ReviewRequestError("ambience must be an object")
+        unknown_ambience = sorted(set(ambience) - PATCH_FIELDS)
+        if unknown_ambience:
+            raise ReviewRequestError(
+                f"ambience has unknown fields: {', '.join(unknown_ambience)}"
+            )
+        audio = shot.setdefault("audio", {})
+        mapping = {
+            "start_seconds": "ambience_start_seconds",
+            "end_seconds": "ambience_end_seconds",
+            "gain_db": "ambience_gain_db",
+        }
+        for source, destination in mapping.items():
+            if source not in ambience:
+                continue
+            value = ambience[source]
+            if source == "end_seconds" and value is None:
+                audio.pop(destination, None)
+                continue
+            minimum, maximum = (
+                (MIN_MIX_GAIN_DB, MAX_MIX_GAIN_DB)
+                if source == "gain_db" else (0.0, duration)
+            )
+            parsed = _number(value, f"ambience.{source}", minimum, maximum)
+            if source == "gain_db" and parsed == 0.0:
+                audio.pop(destination, None)
+            else:
+                audio[destination] = parsed
+    return updated
+
+
+def atomic_write_storyboard(path: Path, storyboard: Mapping[str, Any]) -> None:
+    temporary = path.with_name(path.name + ".part")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(storyboard, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+class StoryboardReviewServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int], *, storyboard_path: Path,
+                 base: Path, deck_dir: Path, selected: set[str] | None,
+                 render_deck: Callable[..., None], token: str):
+        self.storyboard_path = storyboard_path
+        self.base = base
+        self.deck_dir = deck_dir
+        self.selected = selected
+        self.render_deck = render_deck
+        self.review_token = token
+        self.render_lock = threading.Lock()
+        handler = lambda *args, **kwargs: ReviewRequestHandler(  # noqa: E731
+            *args, directory=str(base), **kwargs
+        )
+        super().__init__(address, handler)
+
+
+class ReviewRequestHandler(SimpleHTTPRequestHandler):
+    server: StoryboardReviewServer
+
+    def copyfile(self, source: Any, outputfile: Any) -> None:
+        try:
+            super().copyfile(source, outputfile)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _json(self, status: HTTPStatus, payload: Mapping[str, Any]) -> None:
+        encoded = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        prefix = "/api/shots/"
+        if not parsed.path.startswith(prefix) or not parsed.path.endswith("/remix"):
+            self._json(HTTPStatus.NOT_FOUND, {"error": "unknown endpoint"})
+            return
+        if self.headers.get("X-Review-Token") != self.server.review_token:
+            self._json(HTTPStatus.FORBIDDEN, {"error": "invalid review token"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_REQUEST_BYTES:
+            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "invalid request size"})
+            return
+        shot_id = urllib.parse.unquote(parsed.path[len(prefix):-len("/remix")]).strip("/")
+        try:
+            payload = json.loads(self.rfile.read(length))
+            with self.server.render_lock:
+                storyboard = json.loads(
+                    self.server.storyboard_path.read_text(encoding="utf-8")
+                )
+                updated = apply_review_patch(storyboard, shot_id, payload)
+                validate_storyboard_audio(
+                    updated,
+                    self.server.base,
+                    selected={shot_id},
+                    project_dir=self.server.storyboard_path.parent,
+                )
+                shot = next(item for item in updated["shots"] if item["id"] == shot_id)
+                mix = build_shot_mix(shot, self.server.base, force=True)
+                final = mux_shot_video(shot, self.server.base, mix.output_path, force=True)
+                atomic_write_storyboard(self.server.storyboard_path, updated)
+                self.server.render_deck(
+                    updated,
+                    self.server.base,
+                    self.server.deck_dir,
+                    self.server.selected,
+                    review_token=self.server.review_token,
+                )
+            relative_final = final.output_path.relative_to(self.server.base).as_posix()
+            self._json(HTTPStatus.OK, {
+                "status": "rendered",
+                "mix": mix.output_path.relative_to(self.server.base).as_posix(),
+                "final_url": "/" + urllib.parse.quote(relative_final, safe="/"),
+            })
+        except (ReviewRequestError, StoryboardAudioError, OSError, ValueError,
+                json.JSONDecodeError) as exc:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:
+            self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+
+def serve_review_deck(*, storyboard_path: Path, base: Path, deck_dir: Path,
+                      selected: set[str] | None, render_deck: Callable[..., None],
+                      port: int, open_browser: bool = True) -> None:
+    token = secrets.token_urlsafe(24)
+    storyboard = json.loads(storyboard_path.read_text(encoding="utf-8"))
+    render_deck(
+        storyboard, base, deck_dir, selected, review_token=token
+    )
+    shots = [
+        shot for shot in storyboard.get("shots", [])
+        if not selected or shot.get("id") in selected
+    ]
+    first_page = deck_dir / f"{shots[0]['id']}.html"
+    relative_page = first_page.relative_to(base).as_posix()
+    server = StoryboardReviewServer(
+        ("127.0.0.1", port),
+        storyboard_path=storyboard_path,
+        base=base,
+        deck_dir=deck_dir,
+        selected=selected,
+        render_deck=render_deck,
+        token=token,
+    )
+    url = f"http://127.0.0.1:{server.server_port}/{urllib.parse.quote(relative_page, safe='/')}"
+    print(f"Review deck: {url}", flush=True)
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

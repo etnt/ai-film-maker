@@ -79,7 +79,6 @@ recording.
 Install FFmpeg first (`brew install ffmpeg` on macOS). Storyboards with
 structured local voices can then run the offline validation gate. It reads only
 local JSON, prompts, and reference audio:
-gate. It reads only local JSON, prompts, and reference audio:
 
 ```bash
 python3 tools/setup_raven.py --validate-only
@@ -167,8 +166,38 @@ dialogue and explicit raw, mix, and final paths to managed shots:
 The dialogue text must appear verbatim in the shot's video prompt. Dialogue is
 placed at `start_seconds` without time stretching; lines cannot overlap unless
 `audio.allow_overlap` is explicitly enabled, and the final line must leave a
-0.25-second tail. An optional `audio.ambience_file` can be mixed beneath the
-dialogue.
+0.25-second tail. Dialogue entries can also set `gain_db` and an optional
+shot-relative `end_seconds`.
+
+Postproduction audio supports one ambience bed plus reviewed, timed SFX:
+
+```json
+{
+  "audio": {
+    "ambience_file": "Project/audio/ambience/room-tone.wav",
+    "ambience_gain_db": -24.0,
+    "ambience_start_seconds": 0.0,
+    "ambience_end_seconds": 5.0,
+    "sfx": [
+      {
+        "id": "door-close",
+        "file": "Project/audio/sfx/door-close.wav",
+        "start_seconds": 1.4,
+        "end_seconds": 2.2,
+        "gain_db": -8.0,
+        "fade_in_seconds": 0.02,
+        "fade_out_seconds": 0.1
+      }
+    ]
+  }
+}
+```
+
+All start/end values use the shot timeline, and gains can range from `-60` to
+`+12` dB. SFX `end_seconds` is optional: when omitted, the source plays for its
+natural duration and any tail beyond the shot boundary is cropped. Explicit
+ends trim the source without stretching it. Fades must fit within the audible
+portion of the source.
 
 ### Voice and audio workflow
 
@@ -210,6 +239,25 @@ Every mix and final clip has a fingerprint sidecar. Reuse requires matching
 inputs and a successful `ffprobe` stream/duration check, so interrupted or
 corrupt artifacts are rebuilt. `--create-deck` shows each line's character,
 voice ID, start time, dialogue cache state, playable mix, and final-clip status.
+
+For interactive audio balancing, serve the deck locally:
+
+```bash
+python3 run_storyboard.py \
+  --storyboard Deathworld/storyboard.json \
+  --review-deck
+```
+
+The review deck provides individual players and gain/start/end controls for
+dialogue, ambience, and SFX. **Render mix** validates the edited values, rebuilds
+the existing FFmpeg mix and final clip, writes the accepted settings to the
+storyboard atomically, and reloads the video in place. The server binds only to
+`127.0.0.1`; use `--review-port` to select another port or
+`--no-open-browser` to suppress automatic browser launch.
+
+<a href="screenshots/interactive-review-1.jpeg"><img src="screenshots/interactive-review-1.jpeg" alt="Interactive Review screenshot" width="19%"></a>
+<a href="screenshots/interactive-review-2.jpeg"><img src="screenshots/interactive-review-2.jpeg" alt="Interactive Review screenshot" width="19%"></a>
+
 
 Generate a blinded quality/performance comparison between Raven's upstream
 profile and the four-step production candidate with one or more explicitly

@@ -2,9 +2,14 @@
 
 ## Status
 
-Proposed. Phase 0 model evaluation is complete: Stable Audio 3 MLX `sm-sfx`
+In progress. Phase 0 model evaluation and Phase 1 approved-Foley mixing are
+complete. The schema, deterministic mixer, CLI, automated media coverage,
+interactive review deck, and rendered shot-03 proof are implemented. The
+project owner completed the shot-03 listening pass and refined its layer timing,
+levels, and dialogue lip sync in the review deck. Stable Audio 3 MLX `sm-sfx`
 produced plausible short, single-event Foley but did not reliably produce
-compound scenes or subtle continuous ambience. See
+compound scenes or subtle continuous ambience. Reusable candidate generation,
+provenance-based promotion, and wider storyboard rollout remain planned. See
 [`stable-audio-3-mlx-evaluation.md`](stable-audio-3-mlx-evaluation.md).
 
 This plan supersedes the execution phases in
@@ -24,6 +29,20 @@ Add a reproducible, human-reviewed Foley workflow to the storyboard pipeline:
 
 Creative sound design remains human-guided. Once assets, timestamps, and levels
 are approved, assembly and mixing are deterministic and automatic.
+
+## Interactive Review Deck
+
+The linked shot deck also acts as a localhost audio review console when started
+with `run_storyboard.py --review-deck`. Each dialogue, ambience, and SFX layer
+has an independent player plus gain, timeline start, and timeline end controls.
+Rendering validates the complete shot, rebuilds its FFmpeg mix and final video,
+atomically persists the accepted values in `storyboard.json`, and reloads the
+video in place for another review pass.
+
+The review server binds only to `127.0.0.1` and accepts constrained numeric
+patches for existing layer IDs. It cannot alter source paths, invoke model
+generation, or run arbitrary commands. Static `--create-deck` output remains a
+read-only artifact.
 
 ## Non-goals
 
@@ -105,6 +124,8 @@ Each production `sfx` entry contains:
 - `id`: non-empty and unique within the shot.
 - `file`: approved local WAV path contained by the storyboard project root.
 - `start_seconds`: explicit non-negative placement on the shot timeline.
+- `end_seconds`: optional shot-relative end; the source plays naturally when
+  omitted.
 - `gain_db`: optional finite gain, default `0.0`.
 - `fade_in_seconds`: optional non-negative fade, default `0.0`.
 - `fade_out_seconds`: optional non-negative fade, default `0.0`.
@@ -125,7 +146,8 @@ Offline validation must reject:
 - Negative, non-finite, or out-of-shot start times.
 - Non-finite gain values outside a documented conservative range.
 - Negative fades or fades longer than the source asset.
-- An event whose audible range cannot fit on the shot timeline.
+- An explicit event end outside the shot timeline. With no `end_seconds`, the
+  source plays naturally and any tail beyond the shot boundary is cropped.
 - Reuse of an output path as an input path.
 
 Validation should inspect media without importing MLX or requiring model
@@ -152,7 +174,9 @@ parameter change invalidates reuse.
 
 Ambience remains a separate optional layer. Add `ambience_gain_db` so its
 reviewed level is explicit and fingerprinted rather than baked into an
-unrecorded manual edit.
+unrecorded manual edit. `ambience_start_seconds` and
+`ambience_end_seconds` optionally constrain its shot-relative range. Dialogue
+entries likewise accept optional `gain_db` and `end_seconds` values.
 
 ## Candidate Generation Contract
 
@@ -241,6 +265,8 @@ Revise the audio commands around the generation/approval boundary:
 - `--dry-run`: report dialogue generation/reuse and mix inputs/reuse, including
   every SFX placement and level.
 - `--shots`: constrain validation, dialogue, mixing, and muxing consistently.
+- `--review-deck`: serve the linked deck on localhost with editable mix controls
+  and an explicit save/remix action.
 
 Candidate generation and approval remain explicit commands rather than modes of
 the main storyboard runner in the first release.
@@ -259,16 +285,33 @@ Exit result: qualified pass documented in
 
 ### Phase 1: Approved Foley mixing
 
-- [ ] Define and validate the `audio.sfx[]` and `ambience_gain_db` schema.
-- [ ] Extend `build_shot_mix` with timed SFX, gain, fades, fingerprints, cache
+- [x] Define and validate the `audio.sfx[]` and `ambience_gain_db` schema.
+- [x] Extend `build_shot_mix` with timed SFX, gain, fades, fingerprints, cache
   invalidation, atomic output, and exact-duration enforcement.
-- [ ] Add `--validate-audio` while retaining `--validate-dialogue` as an alias.
-- [ ] Update runner and storyboard-film template copies together.
-- [ ] Add one manually approved test fixture and configure a single proof shot.
-- [ ] Verify dialogue, ambience, and Foley together beneath the final video.
+- [x] Add `--validate-audio` while retaining `--validate-dialogue` as an alias.
+- [x] Update runner and storyboard-film template copies together.
+- [x] Add automated media fixtures for timed SFX and layered ambience mixing.
+- [x] Configure and render shot 03 with three independently generated authored
+  layers: low city hum, carpet-muffled movement, and soft lamp buzz.
+- [x] Add the token-protected localhost review deck with per-layer gain,
+  start, and end controls, atomic storyboard persistence, mix rebuilding, and
+  in-place final-video refresh.
+- [x] Verify dialogue, authored sound layers, final balance, and lip sync beneath
+  the shot-03 final video with the project owner.
 
 Exit criteria: an existing approved Foley WAV can be validated, placed,
 fingerprinted, mixed, reused, invalidated, and muxed without any model runtime.
+
+Automated FFmpeg tests now prove exact-duration output, SFX-only and layered
+ambience/SFX mixes, timing, gain, fades, source checksums, cache reuse, and
+invalidation. Shot 03 now supplies a rendered production proof using separately
+generated city-hum, carpet-movement, and lamp-buzz files. Its media and cache
+behavior pass technical validation, and the project owner approved the final
+balance and dialogue lip sync after iterative review-deck adjustments. Blank
+SFX ends now retain natural source duration while cropping safely at the shot
+boundary. `Deathworld` shot 10 remains a natural future proof target for the
+accepted armchair-creak profile because its authored audio calls for that event,
+but it has not yet been rendered.
 
 ### Phase 2: Isolated MLX setup and generation
 

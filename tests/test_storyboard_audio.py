@@ -103,6 +103,83 @@ class StoryboardAudioTests(unittest.TestCase):
         self.assertEqual(result.voice_keys, ("narrator",))
         self.assertEqual(result.shot_ids, ("shot-01",))
 
+    def test_ignores_unmanaged_shot_without_dialogue_or_audio(self) -> None:
+        self.storyboard["shots"].append(
+            {
+                "id": "shot-02",
+                "video": {"duration": 5, "audio": True},
+            }
+        )
+
+        result = validate_storyboard_audio(self.storyboard, self.base)
+
+        self.assertEqual(result.shot_ids, ("shot-01", "shot-02"))
+        self.assertEqual(result.dialogue_count, 1)
+
+    def test_validates_approved_timed_sfx(self) -> None:
+        write_pcm16_wav(self.base / "audio" / "sfx" / "chair-creak.wav")
+        self.storyboard["shots"][0]["audio"]["ambience_gain_db"] = -24.0
+        self.storyboard["shots"][0]["audio"]["sfx"] = [
+            {
+                "id": "chair-creak",
+                "file": "audio/sfx/chair-creak.wav",
+                "start_seconds": 0.4,
+                "gain_db": -10.0,
+                "fade_in_seconds": 0.01,
+                "fade_out_seconds": 0.02,
+            }
+        ]
+
+        result = validate_storyboard_audio(self.storyboard, self.base)
+
+        self.assertEqual(result.shot_ids, ("shot-01",))
+
+    def test_rejects_malformed_sfx_entries(self) -> None:
+        write_pcm16_wav(self.base / "audio" / "sfx" / "chair-creak.wav")
+        self.storyboard["shots"][0]["audio"]["sfx"] = [
+            {
+                "id": "chair-creak",
+                "file": "audio/sfx/chair-creak.wav",
+                "start_seconds": 5.0,
+                "gain_db": 13.0,
+                "fade_in_seconds": 0.2,
+                "unknown": True,
+            },
+            {
+                "id": "chair-creak",
+                "file": "audio/sfx/missing.wav",
+                "start_seconds": 0.0,
+                "fade_out_seconds": -1.0,
+            },
+        ]
+
+        with self.assertRaises(StoryboardAudioError) as raised:
+            validate_storyboard_audio(self.storyboard, self.base)
+
+        messages = "\n".join(str(issue) for issue in raised.exception.issues)
+        self.assertIn("unknown SFX fields", messages)
+        self.assertIn("duplicate SFX id", messages)
+        self.assertIn("must begin before the shot ends", messages)
+        self.assertIn("between -60 and 12 dB", messages)
+        self.assertIn("file does not exist", messages)
+        self.assertIn("finite non-negative number", messages)
+
+    def test_rejects_missing_ambience_and_invalid_gain(self) -> None:
+        self.storyboard["shots"][0]["audio"].update(
+            {
+                "ambience_file": "audio/ambience/missing.wav",
+                "ambience_gain_db": -61.0,
+            }
+        )
+
+        with self.assertRaises(StoryboardAudioError) as raised:
+            validate_storyboard_audio(self.storyboard, self.base)
+
+        messages = "\n".join(str(issue) for issue in raised.exception.issues)
+        self.assertIn("audio.ambience_file", messages)
+        self.assertIn("file does not exist", messages)
+        self.assertIn("between -60 and 12 dB", messages)
+
     def test_reports_multiple_schema_failures_with_stable_codes(self) -> None:
         line = self.storyboard["shots"][0]["dialogue"][0]
         line["character"] = "missing"

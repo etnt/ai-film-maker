@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -13,6 +14,8 @@ from typing import Any, Mapping, Sequence
 
 from storyboard_audio import (
     AudioErrorCode,
+    MAX_MIX_GAIN_DB,
+    MIN_MIX_GAIN_DB,
     StoryboardAudioError,
     ValidationIssue,
     canonical_synthesis_fingerprint,
@@ -22,7 +25,7 @@ from storyboard_audio import (
 
 
 MIX_SIDECAR_SCHEMA_VERSION = 1
-MIX_POLICY_VERSION = 1
+MIX_POLICY_VERSION = 4
 MIX_SAMPLE_RATE = 48_000
 MIX_CHANNELS = 2
 DEFAULT_TAIL_MARGIN_SECONDS = 0.25
@@ -178,7 +181,21 @@ def _dialogue_inputs(
         path = _configured_path(base, line.get("output_file"), f"{line.get('id')}.output_file")
         info = inspect_wav(path)
         start = float(line.get("start_seconds", 0))
-        end = start + info.duration_seconds
+        configured_end = line.get("end_seconds")
+        if configured_end is not None:
+            if isinstance(configured_end, bool) \
+                    or not isinstance(configured_end, (int, float)) \
+                    or not math.isfinite(configured_end) \
+                    or configured_end <= start or configured_end > duration:
+                raise _failure(
+                    AudioErrorCode.TIMING_INVALID,
+                    f"{line.get('id')}.end_seconds",
+                    "must be after start_seconds and no later than the shot end",
+                )
+            effective_duration = min(info.duration_seconds, float(configured_end) - start)
+        else:
+            effective_duration = info.duration_seconds
+        end = start + effective_duration
         if not allow_overlap and start < previous_end:
             raise _failure(
                 AudioErrorCode.TIMING_INVALID,
@@ -197,15 +214,109 @@ def _dialogue_inputs(
             "path": path,
             "sha256": sha256_file(path),
             "start_seconds": start,
-            "duration_seconds": info.duration_seconds,
+            "end_seconds": None if configured_end is None else float(configured_end),
+            "source_duration_seconds": info.duration_seconds,
+            "duration_seconds": effective_duration,
+            "gain_db": _mix_gain(line.get("gain_db", 0.0), f"{line.get('id')}.gain_db"),
         })
         previous_end = max(previous_end, end)
-    if not entries:
+    return entries
+
+
+def _mix_gain(value: object, location: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) \
+            or not MIN_MIX_GAIN_DB <= float(value) <= MAX_MIX_GAIN_DB:
         raise _failure(
             AudioErrorCode.INVALID_SCHEMA,
-            f"shots.{shot.get('id', '?')}.dialogue",
-            "must contain at least one line for a managed shot mix",
+            location,
+            f"must be a finite number between {MIN_MIX_GAIN_DB:g} and {MAX_MIX_GAIN_DB:g} dB",
         )
+    return float(value)
+
+
+def _sfx_inputs(
+    shot: Mapping[str, Any], base: Path
+) -> list[dict[str, Any]]:
+    shot_id = str(shot.get("id", "?"))
+    duration = _shot_duration(shot)
+    raw_entries = shot.get("audio", {}).get("sfx", [])
+    if not isinstance(raw_entries, list):
+        raise _failure(
+            AudioErrorCode.INVALID_SCHEMA,
+            f"shots.{shot_id}.audio.sfx",
+            "must be an array",
+        )
+
+    entries: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for index, raw_entry in enumerate(raw_entries):
+        location = f"shots.{shot_id}.audio.sfx[{index}]"
+        if not isinstance(raw_entry, dict):
+            raise _failure(AudioErrorCode.INVALID_SCHEMA, location, "must be an object")
+        entry_id = raw_entry.get("id")
+        if not isinstance(entry_id, str) or not entry_id.strip():
+            raise _failure(
+                AudioErrorCode.INVALID_SCHEMA,
+                f"{location}.id",
+                "must be a non-empty string",
+            )
+        if entry_id in seen_ids:
+            raise _failure(
+                AudioErrorCode.INVALID_SCHEMA,
+                f"{location}.id",
+                f"duplicate SFX id: {entry_id}",
+            )
+        seen_ids.add(entry_id)
+
+        path = _configured_path(base, raw_entry.get("file"), f"{location}.file")
+        info = inspect_wav(path)
+        start = raw_entry.get("start_seconds")
+        if isinstance(start, bool) or not isinstance(start, (int, float)) \
+                or not math.isfinite(start) or start < 0:
+            raise _failure(
+                AudioErrorCode.INVALID_SCHEMA,
+                f"{location}.start_seconds",
+                "must be a finite non-negative number",
+            )
+        configured_end = raw_entry.get("end_seconds")
+        if configured_end is not None:
+            if isinstance(configured_end, bool) \
+                    or not isinstance(configured_end, (int, float)) \
+                    or not math.isfinite(configured_end) \
+                    or configured_end <= start or configured_end > duration:
+                raise _failure(
+                    AudioErrorCode.TIMING_INVALID,
+                    f"{location}.end_seconds",
+                    "must be after start_seconds and no later than the shot end",
+                )
+            effective_duration = min(info.duration_seconds, float(configured_end) - float(start))
+        else:
+            effective_duration = min(info.duration_seconds, duration - float(start))
+        gain = _mix_gain(raw_entry.get("gain_db", 0.0), f"{location}.gain_db")
+        fades: dict[str, float] = {}
+        for field in ("fade_in_seconds", "fade_out_seconds"):
+            fade = raw_entry.get(field, 0.0)
+            if isinstance(fade, bool) or not isinstance(fade, (int, float)) \
+                    or not math.isfinite(fade) or fade < 0 \
+                    or fade > effective_duration:
+                raise _failure(
+                    AudioErrorCode.TIMING_INVALID,
+                    f"{location}.{field}",
+                    "must be finite, non-negative, and no longer than the source",
+                )
+            fades[field] = float(fade)
+        entries.append({
+            "id": entry_id,
+            "path": path,
+            "sha256": sha256_file(path),
+            "source_duration_seconds": info.duration_seconds,
+            "duration_seconds": effective_duration,
+            "start_seconds": float(start),
+            "end_seconds": None if configured_end is None else float(configured_end),
+            "gain_db": gain,
+            **fades,
+        })
     return entries
 
 
@@ -216,7 +327,7 @@ def build_shot_mix(
     force: bool = False,
     tail_margin: float = DEFAULT_TAIL_MARGIN_SECONDS,
 ) -> MediaBuildResult:
-    """Place dialogue and optional ambience on an exact-duration shot timeline."""
+    """Place dialogue, ambience, and approved SFX on an exact shot timeline."""
     ffmpeg, _ = require_media_tools()
     shot_id = str(shot.get("id", "?"))
     audio = shot.get("audio", {})
@@ -230,8 +341,21 @@ def build_shot_mix(
     sidecar = output.with_suffix(".json")
     duration = _shot_duration(shot)
     dialogue = _dialogue_inputs(shot, base, tail_margin)
+    sfx = _sfx_inputs(shot, base)
     ambience_path = None
+    ambience_gain = _mix_gain(
+        audio.get("ambience_gain_db", 0.0),
+        f"shots.{shot_id}.audio.ambience_gain_db",
+    )
     ambience_value = audio.get("ambience_file")
+    ambience_start = float(audio.get("ambience_start_seconds", 0.0))
+    ambience_end = float(audio.get("ambience_end_seconds", duration))
+    if ambience_start < 0 or ambience_end <= ambience_start or ambience_end > duration:
+        raise _failure(
+            AudioErrorCode.TIMING_INVALID,
+            f"shots.{shot_id}.audio.ambience_end_seconds",
+            "ambience range must fit within the shot duration",
+        )
     if ambience_value is not None:
         ambience_path = _configured_path(
             base, ambience_value, f"shots.{shot_id}.audio.ambience_file"
@@ -255,7 +379,17 @@ def build_shot_mix(
         "ambience": None if ambience_path is None else {
             "path": str(ambience_path.relative_to(base.resolve())),
             "sha256": sha256_file(ambience_path),
+            "gain_db": ambience_gain,
+            "start_seconds": ambience_start,
+            "end_seconds": ambience_end,
         },
+        "sfx": [
+            {
+                **{key: value for key, value in entry.items() if key != "path"},
+                "file": str(entry["path"].relative_to(base.resolve())),
+            }
+            for entry in sfx
+        ],
         "sample_rate_hz": MIX_SAMPLE_RATE,
         "channels": MIX_CHANNELS,
     }
@@ -269,6 +403,8 @@ def build_shot_mix(
         command.extend(("-i", str(entry["path"])))
     if ambience_path is not None:
         command.extend(("-stream_loop", "-1", "-i", str(ambience_path)))
+    for entry in sfx:
+        command.extend(("-i", str(entry["path"])))
 
     filters: list[str] = []
     labels: list[str] = []
@@ -278,6 +414,8 @@ def build_shot_mix(
         filters.append(
             f"[{index}:a]aresample={MIX_SAMPLE_RATE},"
             f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"volume={float(entry['gain_db']):g}dB,"
+            f"atrim=duration={float(entry['duration_seconds']):g},"
             f"adelay={delay_ms}:all=1[{label}]"
         )
         labels.append(f"[{label}]")
@@ -286,9 +424,36 @@ def build_shot_mix(
         filters.append(
             f"[{ambience_index}:a]aresample={MIX_SAMPLE_RATE},"
             "aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"atrim=duration={duration:g}[ambience]"
+            f"volume={ambience_gain:g}dB,"
+            f"atrim=duration={ambience_end - ambience_start:g},"
+            f"adelay={round(ambience_start * 1_000)}:all=1[ambience]"
         )
         labels.append("[ambience]")
+    sfx_input_index = len(dialogue) + (1 if ambience_path is not None else 0)
+    for index, entry in enumerate(sfx):
+        label = f"sfx{index}"
+        fade_in = float(entry["fade_in_seconds"])
+        fade_out = float(entry["fade_out_seconds"])
+        chain = (
+            f"[{sfx_input_index + index}:a]aresample={MIX_SAMPLE_RATE},"
+            "aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"volume={float(entry['gain_db']):g}dB,"
+            f"atrim=duration={float(entry['duration_seconds']):g}"
+        )
+        if fade_in > 0:
+            chain += f",afade=t=in:st=0:d={fade_in:g}"
+        if fade_out > 0:
+            fade_start = float(entry["duration_seconds"]) - fade_out
+            chain += f",afade=t=out:st={fade_start:g}:d={fade_out:g}"
+        delay_ms = round(float(entry["start_seconds"]) * 1_000)
+        filters.append(f"{chain},adelay={delay_ms}:all=1[{label}]")
+        labels.append(f"[{label}]")
+    if not labels:
+        raise _failure(
+            AudioErrorCode.INVALID_SCHEMA,
+            f"shots.{shot_id}.audio",
+            "must configure dialogue, ambience, or SFX for a managed shot mix",
+        )
     filters.append(
         "".join(labels)
         + f"amix=inputs={len(labels)}:duration=longest:dropout_transition=0:normalize=0,"

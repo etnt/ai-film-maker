@@ -24,6 +24,17 @@ RAVEN_SETTINGS = frozenset(
     {"precision", "temperature", "lsd_steps", "threads", "soften_commas"}
 )
 VOICE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SFX_FIELDS = frozenset({
+    "id",
+    "file",
+    "start_seconds",
+    "end_seconds",
+    "gain_db",
+    "fade_in_seconds",
+    "fade_out_seconds",
+})
+MIN_MIX_GAIN_DB = -60.0
+MAX_MIX_GAIN_DB = 12.0
 
 
 class AudioErrorCode(str, Enum):
@@ -307,6 +318,272 @@ def _validate_raven_voice(
         )
 
 
+def _finite_number(value: object) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+    )
+
+
+def _validate_shot_audio(
+    audio: object,
+    video: Mapping[str, Any],
+    base: Path,
+    project_dir: Path,
+    shot_location: str,
+    issues: list[ValidationIssue],
+) -> set[Path]:
+    if not isinstance(audio, dict):
+        _issue(
+            issues,
+            AudioErrorCode.INVALID_SCHEMA,
+            f"{shot_location}.audio",
+            "must be an object",
+        )
+        return set()
+
+    output_paths: set[Path] = set()
+    for field in ("mix_file", "output_file"):
+        if field in audio:
+            path = _safe_path(
+                audio[field], base, f"{shot_location}.audio.{field}", issues
+            )
+            if path is not None:
+                output_paths.add(path)
+    input_paths: set[Path] = set()
+    duration = video.get("duration")
+    shot_duration = float(duration) if _finite_number(duration) and duration > 0 else None
+
+    ambience_gain = audio.get("ambience_gain_db")
+    if ambience_gain is not None and (
+        not _finite_number(ambience_gain)
+        or not MIN_MIX_GAIN_DB <= float(ambience_gain) <= MAX_MIX_GAIN_DB
+    ):
+        _issue(
+            issues,
+            AudioErrorCode.INVALID_SCHEMA,
+            f"{shot_location}.audio.ambience_gain_db",
+            f"must be a finite number between {MIN_MIX_GAIN_DB:g} and {MAX_MIX_GAIN_DB:g} dB",
+        )
+
+    ambience_start = audio.get("ambience_start_seconds", 0.0)
+    ambience_end = audio.get("ambience_end_seconds", shot_duration)
+    if not _finite_number(ambience_start) or ambience_start < 0:
+        _issue(
+            issues,
+            AudioErrorCode.INVALID_SCHEMA,
+            f"{shot_location}.audio.ambience_start_seconds",
+            "must be a finite non-negative number",
+        )
+    if ambience_end is not None and (
+        not _finite_number(ambience_end)
+        or ambience_end <= float(ambience_start or 0)
+        or (shot_duration is not None and ambience_end > shot_duration)
+    ):
+        _issue(
+            issues,
+            AudioErrorCode.TIMING_INVALID,
+            f"{shot_location}.audio.ambience_end_seconds",
+            "must be after ambience_start_seconds and no later than the shot end",
+        )
+
+    if "ambience_file" in audio:
+        location = f"{shot_location}.audio.ambience_file"
+        ambience_path = _safe_path(audio["ambience_file"], base, location, issues)
+        if ambience_path is not None:
+            input_paths.add(ambience_path)
+            if not ambience_path.is_relative_to(project_dir):
+                _issue(
+                    issues,
+                    AudioErrorCode.UNSAFE_PATH,
+                    location,
+                    "must remain inside the storyboard project",
+                )
+            elif ambience_path.suffix.lower() != ".wav":
+                _issue(
+                    issues,
+                    AudioErrorCode.INVALID_SCHEMA,
+                    location,
+                    "must end in .wav",
+                )
+            elif not ambience_path.is_file():
+                _issue(
+                    issues,
+                    AudioErrorCode.INVALID_WAV,
+                    location,
+                    f"file does not exist: {ambience_path}",
+                )
+            elif ambience_path in output_paths:
+                _issue(
+                    issues,
+                    AudioErrorCode.INVALID_SCHEMA,
+                    location,
+                    "must differ from shot audio output paths",
+                )
+            else:
+                try:
+                    inspect_wav(ambience_path)
+                except StoryboardAudioError as exc:
+                    issues.extend(exc.issues)
+
+    sfx = audio.get("sfx", [])
+    if not isinstance(sfx, list):
+        _issue(
+            issues,
+            AudioErrorCode.INVALID_SCHEMA,
+            f"{shot_location}.audio.sfx",
+            "must be an array",
+        )
+        return input_paths
+
+    seen_ids: set[str] = set()
+
+    for index, entry in enumerate(sfx):
+        location = f"{shot_location}.audio.sfx[{index}]"
+        if not isinstance(entry, dict):
+            _issue(issues, AudioErrorCode.INVALID_SCHEMA, location, "must be an object")
+            continue
+
+        unknown = sorted(set(entry) - SFX_FIELDS)
+        if unknown:
+            _issue(
+                issues,
+                AudioErrorCode.INVALID_SCHEMA,
+                location,
+                f"unknown SFX fields: {', '.join(unknown)}",
+            )
+
+        entry_id = entry.get("id")
+        if not isinstance(entry_id, str) or not entry_id.strip():
+            _issue(
+                issues,
+                AudioErrorCode.INVALID_SCHEMA,
+                f"{location}.id",
+                "must be a non-empty string",
+            )
+        elif entry_id in seen_ids:
+            _issue(
+                issues,
+                AudioErrorCode.INVALID_SCHEMA,
+                f"{location}.id",
+                f"duplicate SFX id: {entry_id}",
+            )
+        else:
+            seen_ids.add(entry_id)
+
+        start = entry.get("start_seconds")
+        valid_start = _finite_number(start) and start >= 0
+        if not valid_start:
+            _issue(
+                issues,
+                AudioErrorCode.INVALID_SCHEMA,
+                f"{location}.start_seconds",
+                "must be a finite non-negative number",
+            )
+        elif shot_duration is not None and start >= shot_duration:
+            _issue(
+                issues,
+                AudioErrorCode.OUTPUT_TOO_LONG,
+                f"{location}.start_seconds",
+                "must begin before the shot ends",
+            )
+
+        end = entry.get("end_seconds")
+        valid_end = end is None or (
+            _finite_number(end)
+            and valid_start
+            and end > start
+            and (shot_duration is None or end <= shot_duration)
+        )
+        if not valid_end:
+            _issue(
+                issues,
+                AudioErrorCode.TIMING_INVALID,
+                f"{location}.end_seconds",
+                "must be after start_seconds and no later than the shot end",
+            )
+
+        gain = entry.get("gain_db", 0.0)
+        if not _finite_number(gain) or not MIN_MIX_GAIN_DB <= float(gain) <= MAX_MIX_GAIN_DB:
+            _issue(
+                issues,
+                AudioErrorCode.INVALID_SCHEMA,
+                f"{location}.gain_db",
+                f"must be a finite number between {MIN_MIX_GAIN_DB:g} and {MAX_MIX_GAIN_DB:g} dB",
+            )
+
+        fades: dict[str, float] = {}
+        for field in ("fade_in_seconds", "fade_out_seconds"):
+            value = entry.get(field, 0.0)
+            if not _finite_number(value) or value < 0:
+                _issue(
+                    issues,
+                    AudioErrorCode.INVALID_SCHEMA,
+                    f"{location}.{field}",
+                    "must be a finite non-negative number",
+                )
+            else:
+                fades[field] = float(value)
+
+        path = _safe_path(entry.get("file"), base, f"{location}.file", issues)
+        if path is None:
+            continue
+        input_paths.add(path)
+        if not path.is_relative_to(project_dir):
+            _issue(
+                issues,
+                AudioErrorCode.UNSAFE_PATH,
+                f"{location}.file",
+                "must remain inside the storyboard project",
+            )
+        elif path.suffix.lower() != ".wav":
+            _issue(
+                issues,
+                AudioErrorCode.INVALID_SCHEMA,
+                f"{location}.file",
+                "must end in .wav",
+            )
+        elif not path.is_file():
+            _issue(
+                issues,
+                AudioErrorCode.INVALID_WAV,
+                f"{location}.file",
+                f"file does not exist: {path}",
+            )
+        elif path in output_paths:
+            _issue(
+                issues,
+                AudioErrorCode.INVALID_SCHEMA,
+                f"{location}.file",
+                "must differ from shot audio output paths",
+            )
+        else:
+            try:
+                info = inspect_wav(path)
+            except StoryboardAudioError as exc:
+                issues.extend(exc.issues)
+            else:
+                audible_duration = (
+                    min(info.duration_seconds, float(end) - float(start))
+                    if end is not None and valid_start and valid_end
+                    else min(
+                        info.duration_seconds,
+                        shot_duration - float(start),
+                    ) if valid_start and shot_duration is not None
+                    else info.duration_seconds
+                )
+                for field, fade in fades.items():
+                    if fade > audible_duration:
+                        _issue(
+                            issues,
+                            AudioErrorCode.TIMING_INVALID,
+                            f"{location}.{field}",
+                            "must not exceed the source duration",
+                        )
+    return input_paths
+
+
 def validate_storyboard_audio(
     storyboard: Mapping[str, Any],
     base: Path,
@@ -405,7 +682,7 @@ def validate_storyboard_audio(
             )
             continue
         dialogue_count += len(dialogue)
-        if not dialogue:
+        if not dialogue and "audio" not in shot:
             continue
 
         audio = shot.get("audio", {})
@@ -426,6 +703,14 @@ def validate_storyboard_audio(
                 "must be an object",
             )
             video = {}
+        shot_audio_inputs = _validate_shot_audio(
+            audio,
+            video,
+            base.resolve(),
+            project_dir,
+            shot_location,
+            issues,
+        )
         if mode == "postproduction" and video.get("audio", True):
             _issue(
                 issues,
@@ -433,6 +718,9 @@ def validate_storyboard_audio(
                 f"{shot_location}.video.audio",
                 "must be false when audio.mode is postproduction",
             )
+
+        if not dialogue:
+            continue
 
         prompt_text = ""
         prompt_path = _safe_path(
@@ -537,6 +825,34 @@ def validate_storyboard_audio(
                     )
                 previous_start = float(start)
 
+            gain = line.get("gain_db", 0.0)
+            if not _finite_number(gain) \
+                    or not MIN_MIX_GAIN_DB <= float(gain) <= MAX_MIX_GAIN_DB:
+                _issue(
+                    issues,
+                    AudioErrorCode.INVALID_SCHEMA,
+                    f"{line_location}.gain_db",
+                    f"must be a finite number between {MIN_MIX_GAIN_DB:g} and {MAX_MIX_GAIN_DB:g} dB",
+                )
+
+            end = line.get("end_seconds")
+            if end is not None and (
+                not _finite_number(end)
+                or not _finite_number(start)
+                or end <= start
+                or (
+                    isinstance(duration, (int, float))
+                    and not isinstance(duration, bool)
+                    and end > duration
+                )
+            ):
+                _issue(
+                    issues,
+                    AudioErrorCode.TIMING_INVALID,
+                    f"{line_location}.end_seconds",
+                    "must be after start_seconds and no later than the shot end",
+                )
+
             output = _safe_path(
                 line.get("output_file"),
                 base.resolve(),
@@ -550,6 +866,13 @@ def validate_storyboard_audio(
                         AudioErrorCode.INVALID_SCHEMA,
                         f"{line_location}.output_file",
                         "must end in .wav",
+                    )
+                elif output in shot_audio_inputs:
+                    _issue(
+                        issues,
+                        AudioErrorCode.INVALID_SCHEMA,
+                        f"{line_location}.output_file",
+                        "must differ from ambience and SFX input paths",
                     )
                 elif output in output_paths:
                     _issue(

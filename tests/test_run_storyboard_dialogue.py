@@ -85,6 +85,22 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn("1 dialogue line", output.getvalue())
         self.assertIn("1 voice", output.getvalue())
 
+    def test_validate_audio_is_preferred_offline_alias(self) -> None:
+        output = io.StringIO()
+        with mock.patch.dict("os.environ", {}, clear=True), contextlib.redirect_stdout(output):
+            run_storyboard.main(
+                [
+                    "--storyboard",
+                    str(self.storyboard_path),
+                    "--base-dir",
+                    str(self.base),
+                    "--validate-audio",
+                ]
+            )
+
+        self.assertIn("Audio validation passed", output.getvalue())
+        self.assertIn("1 dialogue line", output.getvalue())
+
     def test_validate_dialogue_reports_unknown_selected_shot(self) -> None:
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as raised:
@@ -152,11 +168,14 @@ class RunStoryboardDialogueTests(unittest.TestCase):
                     "--storyboard", str(self.storyboard_path),
                     "--base-dir", str(self.base),
                     "--audio-only",
+                    "--force-audio",
                 ]
             )
 
         generate.assert_called_once()
-        build.assert_called_once_with(self.storyboard["shots"][0], self.base.resolve())
+        build.assert_called_once_with(
+            self.storyboard["shots"][0], self.base.resolve(), force=True
+        )
 
     def test_mix_audio_builds_and_muxes_existing_assets_without_generation(self) -> None:
         mix_path = self.project / "audio" / "mixes" / "shot-01.wav"
@@ -189,6 +208,50 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         references.assert_not_called()
         render.assert_not_called()
 
+    def test_selects_sfx_only_managed_shot(self) -> None:
+        shot = self.storyboard["shots"][0]
+        shot["dialogue"] = []
+        shot["audio"]["sfx"] = [{"id": "cue"}]
+
+        self.assertEqual(
+            run_storyboard.selected_managed_shots(self.storyboard, None),
+            [shot],
+        )
+
+    def test_audio_dry_run_reports_sfx_and_force_rebuild(self) -> None:
+        sfx = self.project / "audio" / "sfx" / "chair-creak.wav"
+        sfx.parent.mkdir(parents=True)
+        with wave.open(str(sfx), "wb") as output_file:
+            output_file.setnchannels(1)
+            output_file.setsampwidth(2)
+            output_file.setframerate(24_000)
+            output_file.writeframes(b"\x00\x00" * 2_400)
+        self.storyboard["shots"][0]["audio"]["sfx"] = [
+            {
+                "id": "chair-creak",
+                "file": "Project/audio/sfx/chair-creak.wav",
+                "start_seconds": 0.4,
+                "gain_db": -10.0,
+            }
+        ]
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        output = io.StringIO()
+
+        with mock.patch.dict("os.environ", {}, clear=True), contextlib.redirect_stdout(output):
+            run_storyboard.main(
+                [
+                    "--storyboard", str(self.storyboard_path),
+                    "--base-dir", str(self.base),
+                    "--audio-only",
+                    "--dry-run",
+                    "--force-audio",
+                ]
+            )
+
+        self.assertIn("chair-creak", output.getvalue())
+        self.assertIn("0.4s", output.getvalue())
+        self.assertIn("-10dB", output.getvalue())
+
     def test_deck_shows_dialogue_voice_timing_and_media_status(self) -> None:
         image = self.project / "images" / "shot-01.png"
         image.parent.mkdir()
@@ -216,6 +279,26 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn("Mix ready", page)
         self.assertIn("Final clip missing", page)
         self.assertIn("<audio controls", page)
+
+        run_storyboard.create_deck(
+            self.storyboard,
+            self.base.resolve(),
+            deck,
+            None,
+            review_token="test-token",
+        )
+        review_page = (deck / "shot-01.html").read_text(encoding="utf-8")
+        self.assertIn('data-layer-kind="dialogue"', review_page)
+        self.assertIn('data-field="gain_db"', review_page)
+        self.assertIn('data-field="end_seconds"', review_page)
+        self.assertIn('id="render-mix"', review_page)
+        self.assertIn("test-token", review_page)
+        media_start = review_page.index('<section class="media-column">')
+        audio_start = review_page.index('<section class="audio-review">')
+        media_end = review_page.index("</section>", audio_start) + len("</section>")
+        article_start = review_page.index("<article>")
+        self.assertLess(media_start, audio_start)
+        self.assertLess(media_end, article_start)
 
 
 if __name__ == "__main__":

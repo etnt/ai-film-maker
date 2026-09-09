@@ -90,6 +90,152 @@ class StoryboardMediaTests(unittest.TestCase):
         self.assertEqual(sidecar["dialogue"][1]["start_seconds"], 1.0)
         self.assertIn("-filter_complex", sidecar["ffmpeg_argv"])
 
+    def test_mixes_timed_sfx_and_invalidates_changed_gain(self) -> None:
+        sfx_path = self.base / "audio" / "sfx" / "chair-creak.wav"
+        sfx_path.parent.mkdir(parents=True)
+        self._write_tone(sfx_path, 0.3, 880)
+        self.shot["audio"]["sfx"] = [
+            {
+                "id": "chair-creak",
+                "file": "audio/sfx/chair-creak.wav",
+                "start_seconds": 0.6,
+                "gain_db": -10.0,
+                "fade_in_seconds": 0.01,
+                "fade_out_seconds": 0.05,
+            }
+        ]
+
+        first = build_shot_mix(self.shot, self.base)
+        reused = build_shot_mix(self.shot, self.base)
+        sidecar = json.loads(first.sidecar_path.read_text(encoding="utf-8"))
+        filter_graph = sidecar["ffmpeg_argv"][
+            sidecar["ffmpeg_argv"].index("-filter_complex") + 1
+        ]
+
+        self.assertFalse(first.reused)
+        self.assertTrue(reused.reused)
+        self.assertEqual(sidecar["sfx"][0]["id"], "chair-creak")
+        self.assertEqual(sidecar["sfx"][0]["start_seconds"], 0.6)
+        self.assertEqual(len(sidecar["sfx"][0]["sha256"]), 64)
+        self.assertIn("volume=-10dB", filter_graph)
+        self.assertIn("afade=t=in:st=0:d=0.01", filter_graph)
+        self.assertIn("afade=t=out:st=0.25:d=0.05", filter_graph)
+        self.assertIn("adelay=600:all=1", filter_graph)
+
+        self.shot["audio"]["sfx"][0]["gain_db"] = -8.0
+        changed = build_shot_mix(self.shot, self.base)
+
+        self.assertFalse(changed.reused)
+        changed_sidecar = json.loads(changed.sidecar_path.read_text(encoding="utf-8"))
+        self.assertEqual(changed_sidecar["sfx"][0]["gain_db"], -8.0)
+
+        self._write_tone(sfx_path, 0.3, 990)
+        changed_source = build_shot_mix(self.shot, self.base)
+
+        self.assertFalse(changed_source.reused)
+
+    def test_applies_reviewable_dialogue_and_sfx_ranges(self) -> None:
+        sfx_path = self.base / "audio" / "sfx" / "movement.wav"
+        sfx_path.parent.mkdir(parents=True)
+        self._write_tone(sfx_path, 0.8, 880)
+        self.shot["dialogue"][0].update({"gain_db": -4.0, "end_seconds": 0.5})
+        self.shot["audio"]["sfx"] = [{
+            "id": "movement",
+            "file": "audio/sfx/movement.wav",
+            "start_seconds": 0.8,
+            "end_seconds": 1.2,
+            "gain_db": -8.0,
+        }]
+
+        result = build_shot_mix(self.shot, self.base)
+        sidecar = json.loads(result.sidecar_path.read_text(encoding="utf-8"))
+        filter_graph = sidecar["ffmpeg_argv"][
+            sidecar["ffmpeg_argv"].index("-filter_complex") + 1
+        ]
+
+        self.assertEqual(sidecar["dialogue"][0]["gain_db"], -4.0)
+        self.assertEqual(sidecar["dialogue"][0]["end_seconds"], 0.5)
+        self.assertEqual(sidecar["sfx"][0]["end_seconds"], 1.2)
+        self.assertIn("volume=-4dB,atrim=duration=0.25,adelay=250", filter_graph)
+        self.assertIn("volume=-8dB,atrim=duration=0.4,adelay=800", filter_graph)
+
+    def test_crops_natural_sfx_duration_at_shot_end(self) -> None:
+        sfx_path = self.base / "audio" / "sfx" / "room-tone.wav"
+        sfx_path.parent.mkdir(parents=True)
+        self._write_tone(sfx_path, 1.0, 220)
+        self.shot["audio"]["sfx"] = [{
+            "id": "room-tone",
+            "file": "audio/sfx/room-tone.wav",
+            "start_seconds": 1.5,
+            "fade_out_seconds": 0.1,
+        }]
+
+        result = build_shot_mix(self.shot, self.base)
+        sidecar = json.loads(result.sidecar_path.read_text(encoding="utf-8"))
+        filter_graph = sidecar["ffmpeg_argv"][
+            sidecar["ffmpeg_argv"].index("-filter_complex") + 1
+        ]
+
+        self.assertIsNone(sidecar["sfx"][0]["end_seconds"])
+        self.assertEqual(sidecar["sfx"][0]["duration_seconds"], 0.5)
+        self.assertIn("atrim=duration=0.5", filter_graph)
+        self.assertIn("afade=t=out:st=0.4:d=0.1", filter_graph)
+
+    def test_builds_sfx_only_mix_with_explicit_ambience_gain(self) -> None:
+        ambience_path = self.base / "audio" / "ambience" / "room.wav"
+        sfx_path = self.base / "audio" / "sfx" / "glass.wav"
+        ambience_path.parent.mkdir(parents=True)
+        sfx_path.parent.mkdir(parents=True)
+        self._write_tone(ambience_path, 0.4, 220)
+        self._write_tone(sfx_path, 0.2, 880)
+        self.shot["dialogue"] = []
+        self.shot["audio"].update(
+            {
+                "ambience_file": "audio/ambience/room.wav",
+                "ambience_gain_db": -24.0,
+                "sfx": [
+                    {
+                        "id": "glass",
+                        "file": "audio/sfx/glass.wav",
+                        "start_seconds": 1.0,
+                    }
+                ],
+            }
+        )
+
+        result = build_shot_mix(self.shot, self.base)
+        sidecar = json.loads(result.sidecar_path.read_text(encoding="utf-8"))
+        filter_graph = sidecar["ffmpeg_argv"][
+            sidecar["ffmpeg_argv"].index("-filter_complex") + 1
+        ]
+
+        self.assertAlmostEqual(probe_media(result.output_path).duration_seconds, 2.0, delta=0.03)
+        self.assertEqual(sidecar["dialogue"], [])
+        self.assertEqual(sidecar["ambience"]["gain_db"], -24.0)
+        self.assertIn("volume=-24dB", filter_graph)
+        self.assertIn("adelay=1000:all=1", filter_graph)
+
+    def test_places_ambience_with_reviewable_start_and_end(self) -> None:
+        ambience_path = self.base / "audio" / "ambience" / "room.wav"
+        ambience_path.parent.mkdir(parents=True)
+        self._write_tone(ambience_path, 0.4, 220)
+        self.shot["audio"].update({
+            "ambience_file": "audio/ambience/room.wav",
+            "ambience_gain_db": -18.0,
+            "ambience_start_seconds": 0.3,
+            "ambience_end_seconds": 1.7,
+        })
+
+        result = build_shot_mix(self.shot, self.base)
+        sidecar = json.loads(result.sidecar_path.read_text(encoding="utf-8"))
+        filter_graph = sidecar["ffmpeg_argv"][
+            sidecar["ffmpeg_argv"].index("-filter_complex") + 1
+        ]
+
+        self.assertEqual(sidecar["ambience"]["start_seconds"], 0.3)
+        self.assertEqual(sidecar["ambience"]["end_seconds"], 1.7)
+        self.assertIn("volume=-18dB,atrim=duration=1.4,adelay=300", filter_graph)
+
     def test_rejects_overlap_and_tail_overrun(self) -> None:
         self.shot["dialogue"][1]["start_seconds"] = 0.5
         with self.assertRaises(StoryboardAudioError) as overlap:

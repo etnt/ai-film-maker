@@ -19,7 +19,7 @@ Examples:
   python3 run_storyboard.py --play               # table read-through: print
                                                  #   the storyboard shot by shot
     python3 run_storyboard.py --create-deck        # browsable HTML shot deck
-    python3 run_storyboard.py --validate-dialogue  # offline voice/schema checks
+    python3 run_storyboard.py --validate-audio     # offline audio/schema checks
   python3 run_storyboard.py --refs-only          # only reference anchors
   python3 run_storyboard.py --images-only        # anchors + shot stills
   python3 run_storyboard.py                      # anchors + stills + clips
@@ -56,6 +56,7 @@ from storyboard_audio import (
     validate_storyboard_audio,
 )
 from storyboard_media import build_shot_mix, mux_shot_video
+from storyboard_review import serve_review_deck
 from voice_providers.pocket_tts_raven import (
     PocketTtsRavenProvider,
     load_raven_installation,
@@ -97,13 +98,91 @@ def deck_asset_url(path: Path, deck_dir: Path) -> str:
     )
 
 
-def deck_audio_section(storyboard: dict, shot: dict, base: Path,
-                       deck_dir: Path) -> str:
-    dialogue = shot.get("dialogue", [])
-    if not dialogue:
+def deck_timing_controls(kind: str, layer_id: str, start: object, end: object,
+                         gain: object, duration: float) -> str:
+    escaped_kind = html.escape(kind, quote=True)
+    escaped_id = html.escape(layer_id, quote=True)
+    end_value = "" if end is None else f"{float(end):g}"
+    return (
+        f'<div class="layer-controls" data-layer-kind="{escaped_kind}" '
+        f'data-layer-id="{escaped_id}">'
+        '<label>Gain <span class="unit">dB</span>'
+        '<div class="gain-control">'
+        f'<input class="gain-slider" type="range" min="-60" max="12" step="0.5" value="{float(gain):g}">'
+        f'<input class="gain-number" data-field="gain_db" type="number" min="-60" max="12" step="0.5" value="{float(gain):g}">'
+        '</div></label>'
+        f'<label>Start <span class="unit">seconds</span><input data-field="start_seconds" '
+        f'type="number" min="0" max="{duration:g}" step="0.05" value="{float(start):g}"></label>'
+        f'<label>End <span class="unit">seconds</span><input data-field="end_seconds" '
+        f'type="number" min="0" max="{duration:g}" step="0.05" value="{end_value}" '
+        'placeholder="natural"></label></div>'
+    )
+
+
+def deck_review_script(shot_id: str, review_token: str | None) -> str:
+    if review_token is None:
         return ""
+    shot_json = json.dumps(shot_id)
+    token_json = json.dumps(review_token)
+    return f"""<script>
+const shotId = {shot_json};
+const reviewToken = {token_json};
+document.querySelectorAll('.gain-control').forEach((control) => {{
+    const slider = control.querySelector('.gain-slider');
+    const number = control.querySelector('.gain-number');
+    slider.addEventListener('input', () => {{ number.value = slider.value; }});
+    number.addEventListener('input', () => {{ slider.value = number.value; }});
+}});
+document.querySelector('#render-mix').addEventListener('click', async () => {{
+    const button = document.querySelector('#render-mix');
+    const status = document.querySelector('#render-status');
+    const payload = {{dialogue: [], sfx: []}};
+    document.querySelectorAll('[data-layer-kind]').forEach((layer) => {{
+        const values = {{}};
+        layer.querySelectorAll('[data-field]').forEach((input) => {{
+            values[input.dataset.field] = input.value === '' ? null : Number(input.value);
+        }});
+        const kind = layer.dataset.layerKind;
+        if (kind === 'ambience') {{
+            payload.ambience = values;
+        }} else {{
+            payload[kind].push({{id: layer.dataset.layerId, ...values}});
+        }}
+    }});
+    button.disabled = true;
+    status.textContent = 'Rendering mix and final video...';
+    status.className = 'render-status working';
+    try {{
+        const response = await fetch(`/api/shots/${{encodeURIComponent(shotId)}}/remix`, {{
+            method: 'POST',
+            headers: {{'Content-Type': 'application/json', 'X-Review-Token': reviewToken}},
+            body: JSON.stringify(payload),
+        }});
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `HTTP ${{response.status}}`);
+        const video = document.querySelector('#final-video');
+        if (video && result.final_url) {{
+            video.src = `${{result.final_url}}?review=${{Date.now()}}`;
+            video.load();
+        }}
+        status.textContent = 'Rendered and saved.';
+        status.className = 'render-status success';
+    }} catch (error) {{
+        status.textContent = error.message;
+        status.className = 'render-status error';
+    }} finally {{
+        button.disabled = false;
+    }}
+}});
+</script>"""
+
+
+def deck_audio_section(storyboard: dict, shot: dict, base: Path,
+                       deck_dir: Path, review_token: str | None = None) -> str:
+    dialogue = shot.get("dialogue", [])
     voices = storyboard.get("project", {}).get("voices", {})
     lines = []
+    duration = float(shot.get("video", {}).get("duration", 0))
     for line in dialogue:
         output = (base / line["output_file"]).resolve()
         cached = output.is_file() and output.with_suffix(".json").is_file()
@@ -119,10 +198,36 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
             f'<span>{float(line.get("start_seconds", 0)):g} s</span></div>'
             f'<p>{html.escape(str(line.get("text", "")))}</p>'
             f'<div class="asset-status">Dialogue {"cached" if cached else "missing"}</div>'
-            f'{player}</li>'
+            f'{player}'
+            f'{deck_timing_controls("dialogue", str(line.get("id", "")), line.get("start_seconds", 0), line.get("end_seconds"), line.get("gain_db", 0), duration)}'
+            '</li>'
         )
 
     audio = shot.get("audio", {})
+    ambience_value = audio.get("ambience_file")
+    if isinstance(ambience_value, str):
+        ambience = (base / ambience_value).resolve()
+        player = (f'<audio controls preload="metadata" '
+                  f'src="{deck_asset_url(ambience, deck_dir)}"></audio>'
+                  if ambience.is_file() else "")
+        lines.append(
+            '<li class="audio-layer"><div class="line-meta"><strong>Ambience</strong>'
+            f'<span>{html.escape(Path(ambience_value).name)}</span></div>{player}'
+            f'{deck_timing_controls("ambience", "ambience", audio.get("ambience_start_seconds", 0), audio.get("ambience_end_seconds", duration), audio.get("ambience_gain_db", 0), duration)}'
+            '</li>'
+        )
+    for entry in audio.get("sfx", []):
+        source = (base / entry["file"]).resolve()
+        player = (f'<audio controls preload="metadata" '
+                  f'src="{deck_asset_url(source, deck_dir)}"></audio>'
+                  if source.is_file() else "")
+        lines.append(
+            '<li class="audio-layer"><div class="line-meta">'
+            f'<strong>{html.escape(str(entry.get("id", "SFX")))}</strong>'
+            f'<span>{html.escape(Path(entry["file"]).name)}</span></div>{player}'
+            f'{deck_timing_controls("sfx", str(entry.get("id", "")), entry.get("start_seconds", 0), entry.get("end_seconds"), entry.get("gain_db", 0), duration)}'
+            '</li>'
+        )
     mix_value = audio.get("mix_file")
     final_value = audio.get("output_file")
     mix = (base / mix_value).resolve() if isinstance(mix_value, str) else None
@@ -132,15 +237,25 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
     mix_player = (f'<audio controls preload="metadata" '
                   f'src="{deck_asset_url(mix, deck_dir)}"></audio>'
                   if mix_ready and mix is not None else "")
-    final_link = (f'<a class="asset-link" href="{deck_asset_url(final, deck_dir)}">'
-                  'Open final clip</a>' if final_ready and final is not None else "")
+    final_player = (
+        f'<video id="final-video" controls preload="metadata" '
+        f'src="{deck_asset_url(final, deck_dir)}"></video>'
+        if final_ready and final is not None else ""
+    )
+    review_controls = (
+        '<div class="render-actions"><button id="render-mix" type="button">Render mix</button>'
+        '<span id="render-status" class="render-status" aria-live="polite">Adjust layers, then render.</span></div>'
+        if review_token is not None else ""
+    )
+    if not lines and not mix_ready and not final_ready:
+        return ""
     return (
         '<section class="audio-review"><h2>Dialogue &amp; audio</h2>'
         f'<ul>{"".join(lines)}</ul>'
         '<div class="media-status">'
         f'<span>Mix {"ready" if mix_ready else "missing"}</span>'
         f'<span>Final clip {"ready" if final_ready else "missing"}</span>'
-        f'</div>{mix_player}{final_link}</section>'
+        f'</div>{mix_player}{review_controls}{final_player}</section>'
     )
 
 
@@ -208,7 +323,8 @@ def play_storyboard(storyboard: dict, base: Path,
 
 
 def create_deck(storyboard: dict, base: Path, deck_dir: Path,
-                                selected: set[str] | None) -> None:
+                selected: set[str] | None,
+                review_token: str | None = None) -> None:
         """Create one navigable HTML page per shot using its start image and
         video prompt. Honors --shots and requires start images to exist."""
         shots = [shot for shot in storyboard["shots"]
@@ -248,7 +364,8 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
                 if video_cfg.get("model"):
                         metadata.append(str(video_cfg["model"]))
                 audio_section = deck_audio_section(
-                    storyboard, shot, base, deck_dir)
+                    storyboard, shot, base, deck_dir, review_token)
+                review_script = deck_review_script(shot["id"], review_token)
 
                 page = f"""<!doctype html>
 <html lang="en">
@@ -277,7 +394,8 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         nav a:hover, nav a:focus-visible {{ border-color: #62b5e5; background: #123956; }}
         nav span {{ color: #58758d; border-color: #1d3448; background: transparent; }}
         main {{ display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.65fr); gap: 32px; padding-block: 32px; }}
-        figure {{ margin: 0; align-self: start; }}
+        .media-column {{ min-width: 0; }}
+        figure {{ margin: 0; }}
         img {{
             display: block; width: 100%; max-height: calc(100vh - 156px); object-fit: contain;
             border: 1px solid #315b7c; background: #020914; box-shadow: 0 24px 70px #0009;
@@ -294,17 +412,31 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
             font: 0.92rem/1.65 "SFMono-Regular", Consolas, monospace;
         }}
         .audio-review ul {{ display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }}
-        .dialogue-line {{ padding: 14px 16px; border-left: 3px solid #43a7ce; background: #081d31; }}
+        .dialogue-line, .audio-layer {{ padding: 14px 16px; border-left: 3px solid #43a7ce; background: #081d31; }}
+        .audio-layer {{ border-left-color: #d6a84b; }}
         .dialogue-line p {{ margin: 8px 0; color: #e8f1ff; font: 1rem/1.5 Georgia, serif; }}
         .line-meta, .media-status {{ display: flex; flex-wrap: wrap; gap: 8px 16px; color: #84b8df; font-size: 0.78rem; }}
         .asset-status {{ color: #7fa5c1; font-size: 0.78rem; }}
         .media-status {{ margin: 14px 0 10px; padding-top: 12px; border-top: 1px solid #244664; }}
         audio {{ width: 100%; height: 34px; margin-top: 10px; }}
-        .asset-link {{ display: inline-block; margin-top: 8px; color: #8fd8f0; }}
+        video {{ display: block; width: 100%; margin-top: 16px; background: #020914; border: 1px solid #315b7c; }}
+        .layer-controls {{ display: grid; grid-template-columns: minmax(180px, 1fr) 120px 120px; gap: 12px; margin-top: 12px; }}
+        .layer-controls label {{ color: #9bbbd1; font-size: 0.72rem; text-transform: uppercase; }}
+        .unit {{ color: #58758d; text-transform: none; }}
+        .layer-controls input {{ width: 100%; min-height: 34px; margin-top: 5px; color: #e8f1ff; background: #061426; border: 1px solid #315b7c; }}
+        .gain-control {{ display: grid; grid-template-columns: 1fr 72px; gap: 8px; }}
+        .gain-slider {{ accent-color: #57c4df; }}
+        .render-actions {{ display: flex; align-items: center; gap: 14px; margin-top: 14px; }}
+        #render-mix {{ padding: 10px 16px; color: #04111e; font-weight: 800; background: #69d0e6; border: 0; cursor: pointer; }}
+        #render-mix:disabled {{ cursor: wait; opacity: 0.55; }}
+        .render-status {{ color: #7fa5c1; font-size: 0.82rem; }}
+        .render-status.success {{ color: #7dd9a5; }} .render-status.error {{ color: #ff9a92; }}
         @media (max-width: 850px) {{
             header {{ align-items: flex-start; flex-direction: column; padding-block: 20px; }}
             main {{ grid-template-columns: 1fr; padding-top: 22px; }}
             img {{ max-height: none; }}
+            .layer-controls {{ grid-template-columns: 1fr 1fr; }}
+            .layer-controls label:first-child {{ grid-column: 1 / -1; }}
         }}
         @media (max-width: 520px) {{
             header, main {{ width: min(100% - 24px, 1500px); }}
@@ -318,17 +450,20 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         <nav aria-label="Shot navigation">{previous_link}{next_link}</nav>
     </header>
     <main>
-        <figure><img src="{image_url}" alt="Start frame for {html.escape(shot['title'])}"></figure>
+        <section class="media-column">
+            <figure><img src="{image_url}" alt="Start frame for {html.escape(shot['title'])}"></figure>
+            {audio_section}
+        </section>
         <article>
             <div class="shot-id">{html.escape(shot['id'])}</div>
             <h1>{html.escape(shot['title'])}</h1>
             <p class="meta">{html.escape(' / '.join(metadata))}</p>
             <p class="synopsis">{html.escape(shot.get('synopsis', ''))}</p>
-            {audio_section}
             <h2>Video description</h2>
             <pre>{html.escape(prompt.rstrip())}</pre>
         </article>
     </main>
+    {review_script}
 </body>
 </html>
 """
@@ -614,9 +749,30 @@ def selected_managed_shots(storyboard: dict,
     return [
         shot for shot in storyboard["shots"]
         if (not selected or shot["id"] in selected)
-        and shot.get("dialogue")
         and shot.get("audio", {}).get("mode") in {"postproduction", "conditioned"}
+        and (
+            shot.get("dialogue")
+            or shot.get("audio", {}).get("ambience_file")
+            or shot.get("audio", {}).get("sfx")
+        )
     ]
+
+
+def log_mix_plan(shot: dict, base: Path) -> None:
+    audio = shot["audio"]
+    log(f"[{shot['id']}] would build audio mix: {base / audio['mix_file']}")
+    ambience = audio.get("ambience_file")
+    if ambience:
+        log(
+            f"  ambience: {base / ambience}, "
+            f"{float(audio.get('ambience_gain_db', 0)):g}dB"
+        )
+    for entry in audio.get("sfx", []):
+        log(
+            f"  SFX {entry['id']}: {base / entry['file']} at "
+            f"{float(entry['start_seconds']):g}s, "
+            f"{float(entry.get('gain_db', 0)):g}dB"
+        )
 
 
 def build_selected_mixes(shots: list[dict], base: Path,
@@ -690,10 +846,21 @@ def main(argv: list[str] | None = None) -> None:
                         help="create a dark blue HTML review deck in the "
                              "storyboard project's deck/ directory, then exit; "
                              "requires existing start images but no API key")
+    parser.add_argument("--review-deck", action="store_true",
+                        help="serve an editable local audio review deck that can "
+                             "save, remix, and refresh final shot videos")
+    parser.add_argument("--review-port", type=int, default=8765, metavar="PORT",
+                        help="localhost port for --review-deck (default: 8765)")
+    parser.add_argument("--no-open-browser", action="store_true",
+                        help="do not open the browser when starting --review-deck")
     parser.add_argument("--validate-dialogue", action="store_true",
                         help="validate voice and dialogue configuration, local "
                              "files, prompt parity, timing, and output paths, "
                              "then exit; no API key or Raven runtime required")
+    parser.add_argument("--validate-audio", action="store_true",
+                        help="validate dialogue, ambience, SFX, timing, local "
+                             "files, and output paths, then exit; no API key "
+                             "or audio runtime required")
     parser.add_argument("--voices-only", action="store_true",
                         help="generate or reuse selected managed dialogue WAVs, "
                              "then exit; no OpenRouter API key required")
@@ -707,8 +874,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="build shot mixes and mux existing raw clips into "
                              "final clips; no OpenRouter API key required")
     parser.add_argument("--force-audio", action="store_true",
-                        help="regenerate selected dialogue WAVs even when their "
-                             "fingerprints and sidecars match")
+                        help="regenerate selected dialogue WAVs and rebuild "
+                            "shot mixes even when fingerprints match")
     parser.add_argument("--dry-run", action="store_true",
                         help="print what would be generated, submit nothing")
     parser.add_argument("--fail-fast", action="store_true",
@@ -718,7 +885,9 @@ def main(argv: list[str] | None = None) -> None:
 
     api_key = args.api_key or os.environ.get("OPENROUTER_API_KEY")
     if not api_key and not args.dry_run and not args.play \
-            and not args.create_deck and not args.validate_dialogue \
+            and not args.create_deck and not args.review_deck \
+            and not args.validate_dialogue \
+            and not args.validate_audio \
             and not args.voices_only and not args.audio_only \
             and not args.mix_audio:
         die("No API key found. Set the OPENROUTER_API_KEY environment variable "
@@ -753,7 +922,7 @@ def main(argv: list[str] | None = None) -> None:
         die("--video-duration cannot override managed-audio shot durations; "
             "update each shot duration so dialogue timing and mixes validate")
 
-    if args.validate_dialogue:
+    if args.validate_audio or args.validate_dialogue:
         try:
             result = validate_storyboard_audio(
                 storyboard,
@@ -762,11 +931,13 @@ def main(argv: list[str] | None = None) -> None:
                 project_dir=storyboard_path.parent,
             )
         except StoryboardAudioError as exc:
-            die(f"dialogue validation failed:\n{exc}")
+            label = "audio" if args.validate_audio else "dialogue"
+            die(f"{label} validation failed:\n{exc}")
         line_label = "line" if result.dialogue_count == 1 else "lines"
         voice_label = "voice" if len(result.voice_keys) == 1 else "voices"
+        label = "Audio" if args.validate_audio else "Dialogue"
         print(
-            f"Dialogue validation passed: {result.dialogue_count} dialogue "
+            f"{label} validation passed: {result.dialogue_count} dialogue "
             f"{line_label}, {len(result.voice_keys)} {voice_label}, "
             f"{len(result.shot_ids)} shot(s)."
         )
@@ -787,7 +958,7 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.audio_only or args.mix_audio:
         if not managed_shots:
-            die("no selected postproduction or conditioned shots have dialogue")
+            die("no selected postproduction or conditioned shots have audio inputs")
         try:
             validate_storyboard_audio(
                 storyboard,
@@ -797,20 +968,21 @@ def main(argv: list[str] | None = None) -> None:
             )
             if args.dry_run:
                 for shot in managed_shots:
-                    log(f"[{shot['id']}] would build audio mix: "
-                        f"{base / shot['audio']['mix_file']}")
+                    log_mix_plan(shot, base)
                     if args.mix_audio:
                         log(f"[{shot['id']}] would mux final clip: "
                             f"{base / shot['audio']['output_file']}")
                 print("\nDry run: nothing was generated.", file=sys.stderr)
                 return
-            if args.audio_only:
+            if args.audio_only and any(shot.get("dialogue") for shot in managed_shots):
                 result = generate_managed_dialogue(
                     storyboard, base, storyboard_path, selected, args.force_audio
                 )
                 log(f"Dialogue generation complete: {result.generated} generated, "
                     f"{result.reused} reused.")
-            mixes = build_selected_mixes(managed_shots, base)
+            mixes = build_selected_mixes(
+                managed_shots, base, force=args.force_audio
+            )
             if args.mix_audio:
                 mux_selected_shots(managed_shots, base, mixes)
         except StoryboardAudioError as exc:
@@ -830,6 +1002,20 @@ def main(argv: list[str] | None = None) -> None:
         create_deck(storyboard, base, storyboard_path.parent / "deck", selected)
         return
 
+    if args.review_deck:
+        if not 1 <= args.review_port <= 65535:
+            die("--review-port must be between 1 and 65535")
+        serve_review_deck(
+            storyboard_path=storyboard_path,
+            base=base,
+            deck_dir=storyboard_path.parent / "deck",
+            selected=selected,
+            render_deck=create_deck,
+            port=args.review_port,
+            open_browser=not args.no_open_browser,
+        )
+        return
+
     mixes: dict[str, Path] = {}
     if managed_shots and not args.clips_only \
             and not args.refs_only and not args.images_only:
@@ -840,15 +1026,18 @@ def main(argv: list[str] | None = None) -> None:
                     project_dir=storyboard_path.parent,
                 )
                 for shot in managed_shots:
-                    log(f"[{shot['id']}] would generate dialogue and build mix: "
-                        f"{base / shot['audio']['mix_file']}")
+                    if shot.get("dialogue"):
+                        log(f"[{shot['id']}] would generate dialogue")
+                    log_mix_plan(shot, base)
             else:
                 result = generate_managed_dialogue(
                     storyboard, base, storyboard_path, selected, args.force_audio
                 )
                 log(f"Dialogue generation complete: {result.generated} generated, "
                     f"{result.reused} reused.")
-                mixes = build_selected_mixes(managed_shots, base)
+                mixes = build_selected_mixes(
+                    managed_shots, base, force=args.force_audio
+                )
         except StoryboardAudioError as exc:
             die(f"audio pipeline failed:\n{exc}")
 
