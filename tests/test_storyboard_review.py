@@ -63,11 +63,16 @@ class StoryboardReviewTests(unittest.TestCase):
                 "start_seconds": 0.5,
                 "end_seconds": 1.4,
                 "gain_db": -3.0,
+                "room_size": 40.0,
+                "distance": 60.0,
+                "position": 50.0,
+                "wall_material": 75.0,
             }],
             "ambience": {
                 "start_seconds": 0.1,
                 "end_seconds": 2.8,
                 "gain_db": -20.0,
+                "room_size": 80.0,
             },
             "sfx": [{
                 "id": "movement",
@@ -79,7 +84,9 @@ class StoryboardReviewTests(unittest.TestCase):
 
         shot = updated["shots"][0]
         self.assertEqual(shot["dialogue"][0]["end_seconds"], 1.4)
+        self.assertEqual(shot["dialogue"][0]["position"], 50.0)
         self.assertEqual(shot["audio"]["ambience_gain_db"], -20.0)
+        self.assertEqual(shot["audio"]["ambience_room_size"], 80.0)
         self.assertEqual(shot["audio"]["sfx"][0]["start_seconds"], 1.0)
         self.assertNotIn("gain_db", self.storyboard["shots"][0]["dialogue"][0])
 

@@ -181,6 +181,26 @@ class StoryboardMediaTests(unittest.TestCase):
         self.assertIn("atrim=duration=0.5", filter_graph)
         self.assertIn("afade=t=out:st=0.4:d=0.1", filter_graph)
 
+    def test_applies_per_layer_acoustic_controls(self) -> None:
+        self.shot["dialogue"][0].update({
+            "room_size": 40.0,
+            "distance": 60.0,
+            "position": 50.0,
+            "wall_material": 75.0,
+        })
+
+        result = build_shot_mix(self.shot, self.base)
+        sidecar = json.loads(result.sidecar_path.read_text(encoding="utf-8"))
+        filter_graph = sidecar["ffmpeg_argv"][
+            sidecar["ffmpeg_argv"].index("-filter_complex") + 1
+        ]
+
+        self.assertEqual(sidecar["dialogue"][0]["room_size"], 40.0)
+        self.assertIn("highpass=f=128", filter_graph)
+        self.assertIn("lowpass=f=6300", filter_graph)
+        self.assertIn("aecho=0.8:0.7:26|52:0.1952|0.1074", filter_graph)
+        self.assertIn("stereotools=balance_out=0.5", filter_graph)
+
     def test_builds_sfx_only_mix_with_explicit_ambience_gain(self) -> None:
         ambience_path = self.base / "audio" / "ambience" / "room.wav"
         sfx_path = self.base / "audio" / "sfx" / "glass.wav"
@@ -193,11 +213,13 @@ class StoryboardMediaTests(unittest.TestCase):
             {
                 "ambience_file": "audio/ambience/room.wav",
                 "ambience_gain_db": -24.0,
+                "ambience_distance": 10.0,
                 "sfx": [
                     {
                         "id": "glass",
                         "file": "audio/sfx/glass.wav",
                         "start_seconds": 1.0,
+                        "position": -25.0,
                     }
                 ],
             }
@@ -212,7 +234,12 @@ class StoryboardMediaTests(unittest.TestCase):
         self.assertAlmostEqual(probe_media(result.output_path).duration_seconds, 2.0, delta=0.03)
         self.assertEqual(sidecar["dialogue"], [])
         self.assertEqual(sidecar["ambience"]["gain_db"], -24.0)
+        self.assertEqual(sidecar["ambience"]["distance"], 10.0)
+        self.assertEqual(sidecar["sfx"][0]["position"], -25.0)
         self.assertIn("volume=-24dB", filter_graph)
+        self.assertIn("highpass=f=88", filter_graph)
+        self.assertIn("lowpass=f=11050", filter_graph)
+        self.assertIn("stereotools=balance_out=-0.25", filter_graph)
         self.assertIn("adelay=1000:all=1", filter_graph)
 
     def test_places_ambience_with_reviewable_start_and_end(self) -> None:

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from storyboard_audio import (
+    ACOUSTIC_CONTROL_RANGES,
     MAX_MIX_GAIN_DB,
     MIN_MIX_GAIN_DB,
     StoryboardAudioError,
@@ -24,7 +25,12 @@ from storyboard_audio import (
 from storyboard_media import build_shot_mix, mux_shot_video
 
 MAX_REQUEST_BYTES = 64 * 1024
-PATCH_FIELDS = frozenset({"start_seconds", "end_seconds", "gain_db"})
+PATCH_FIELDS = frozenset({
+    "start_seconds",
+    "end_seconds",
+    "gain_db",
+    *ACOUSTIC_CONTROL_RANGES,
+})
 
 
 class ReviewRequestError(ValueError):
@@ -67,6 +73,14 @@ def _update_layer(target: dict[str, Any], patch: object, duration: float,
             target["end_seconds"] = _number(
                 end, f"{location}.end_seconds", 0.0, duration
             )
+    for field, (minimum, maximum) in ACOUSTIC_CONTROL_RANGES.items():
+        if field not in patch:
+            continue
+        value = _number(patch[field], f"{location}.{field}", minimum, maximum)
+        if value == 0.0:
+            target.pop(field, None)
+        else:
+            target[field] = value
 
 
 def _update_identified_layers(targets: object, patches: object, duration: float,
@@ -133,6 +147,10 @@ def apply_review_patch(storyboard: Mapping[str, Any], shot_id: str,
             "start_seconds": "ambience_start_seconds",
             "end_seconds": "ambience_end_seconds",
             "gain_db": "ambience_gain_db",
+            **{
+                field: f"ambience_{field}"
+                for field in ACOUSTIC_CONTROL_RANGES
+            },
         }
         for source, destination in mapping.items():
             if source not in ambience:
@@ -141,12 +159,15 @@ def apply_review_patch(storyboard: Mapping[str, Any], shot_id: str,
             if source == "end_seconds" and value is None:
                 audio.pop(destination, None)
                 continue
-            minimum, maximum = (
-                (MIN_MIX_GAIN_DB, MAX_MIX_GAIN_DB)
-                if source == "gain_db" else (0.0, duration)
-            )
+            if source == "gain_db":
+                minimum, maximum = MIN_MIX_GAIN_DB, MAX_MIX_GAIN_DB
+            elif source in ACOUSTIC_CONTROL_RANGES:
+                minimum, maximum = ACOUSTIC_CONTROL_RANGES[source]
+            else:
+                minimum, maximum = 0.0, duration
             parsed = _number(value, f"ambience.{source}", minimum, maximum)
-            if source == "gain_db" and parsed == 0.0:
+            if (source == "gain_db" or source in ACOUSTIC_CONTROL_RANGES) \
+                    and parsed == 0.0:
                 audio.pop(destination, None)
             else:
                 audio[destination] = parsed

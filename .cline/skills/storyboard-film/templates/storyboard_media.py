@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from storyboard_audio import (
+    ACOUSTIC_CONTROL_RANGES,
     AudioErrorCode,
     MAX_MIX_GAIN_DB,
     MIN_MIX_GAIN_DB,
@@ -25,7 +26,7 @@ from storyboard_audio import (
 
 
 MIX_SIDECAR_SCHEMA_VERSION = 1
-MIX_POLICY_VERSION = 4
+MIX_POLICY_VERSION = 5
 MIX_SAMPLE_RATE = 48_000
 MIX_CHANNELS = 2
 DEFAULT_TAIL_MARGIN_SECONDS = 0.25
@@ -218,6 +219,7 @@ def _dialogue_inputs(
             "source_duration_seconds": info.duration_seconds,
             "duration_seconds": effective_duration,
             "gain_db": _mix_gain(line.get("gain_db", 0.0), f"{line.get('id')}.gain_db"),
+            **_acoustic_controls(line, str(line.get("id"))),
         })
         previous_end = max(previous_end, end)
     return entries
@@ -233,6 +235,49 @@ def _mix_gain(value: object, location: str) -> float:
             f"must be a finite number between {MIN_MIX_GAIN_DB:g} and {MAX_MIX_GAIN_DB:g} dB",
         )
     return float(value)
+
+
+def _acoustic_controls(source: Mapping[str, Any], location: str,
+                       *, prefix: str = "") -> dict[str, float]:
+    controls: dict[str, float] = {}
+    for field, (minimum, maximum) in ACOUSTIC_CONTROL_RANGES.items():
+        key = f"{prefix}{field}"
+        value = source.get(key, 0.0)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or not minimum <= float(value) <= maximum:
+            raise _failure(
+                AudioErrorCode.INVALID_SCHEMA,
+                f"{location}.{key}",
+                f"must be a finite number between {minimum:g} and {maximum:g}",
+            )
+        controls[field] = float(value)
+    return controls
+
+
+def _acoustic_filters(controls: Mapping[str, float]) -> list[str]:
+    filters: list[str] = []
+    distance = controls["distance"]
+    if distance > 0:
+        filters.extend((
+            f"highpass=f={80 + distance * 0.8:g}",
+            f"lowpass=f={12000 - distance * 95:g}",
+        ))
+    room_size = controls["room_size"]
+    if room_size > 0:
+        wall_material = controls["wall_material"]
+        delay_1 = round(10 + room_size * 0.4)
+        delay_2 = round(20 + room_size * 0.8)
+        retention = 0.1 + room_size * 0.003
+        hardness = 0.55 + wall_material * 0.0045
+        decay_1 = min(retention * hardness, 0.85)
+        decay_2 = decay_1 * 0.55
+        filters.append(
+            f"aecho=0.8:0.7:{delay_1}|{delay_2}:{decay_1:.4g}|{decay_2:.4g}"
+        )
+    position = controls["position"]
+    if position != 0:
+        filters.append(f"stereotools=balance_out={position / 100:g}")
+    return filters
 
 
 def _sfx_inputs(
@@ -315,6 +360,7 @@ def _sfx_inputs(
             "start_seconds": float(start),
             "end_seconds": None if configured_end is None else float(configured_end),
             "gain_db": gain,
+            **_acoustic_controls(raw_entry, location),
             **fades,
         })
     return entries
@@ -346,6 +392,9 @@ def build_shot_mix(
     ambience_gain = _mix_gain(
         audio.get("ambience_gain_db", 0.0),
         f"shots.{shot_id}.audio.ambience_gain_db",
+    )
+    ambience_controls = _acoustic_controls(
+        audio, f"shots.{shot_id}.audio", prefix="ambience_"
     )
     ambience_value = audio.get("ambience_file")
     ambience_start = float(audio.get("ambience_start_seconds", 0.0))
@@ -380,6 +429,7 @@ def build_shot_mix(
             "path": str(ambience_path.relative_to(base.resolve())),
             "sha256": sha256_file(ambience_path),
             "gain_db": ambience_gain,
+            **ambience_controls,
             "start_seconds": ambience_start,
             "end_seconds": ambience_end,
         },
@@ -411,35 +461,41 @@ def build_shot_mix(
     for index, entry in enumerate(dialogue):
         delay_ms = round(float(entry["start_seconds"]) * 1_000)
         label = f"dialogue{index}"
-        filters.append(
-            f"[{index}:a]aresample={MIX_SAMPLE_RATE},"
-            f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"volume={float(entry['gain_db']):g}dB,"
-            f"atrim=duration={float(entry['duration_seconds']):g},"
-            f"adelay={delay_ms}:all=1[{label}]"
-        )
+        chain = [
+            f"[{index}:a]aresample={MIX_SAMPLE_RATE}",
+            "aformat=sample_fmts=fltp:channel_layouts=stereo",
+            f"volume={float(entry['gain_db']):g}dB",
+            *_acoustic_filters(entry),
+            f"atrim=duration={float(entry['duration_seconds']):g}",
+            f"adelay={delay_ms}:all=1[{label}]",
+        ]
+        filters.append(",".join(chain))
         labels.append(f"[{label}]")
     if ambience_path is not None:
         ambience_index = len(dialogue)
-        filters.append(
-            f"[{ambience_index}:a]aresample={MIX_SAMPLE_RATE},"
-            "aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"volume={ambience_gain:g}dB,"
-            f"atrim=duration={ambience_end - ambience_start:g},"
-            f"adelay={round(ambience_start * 1_000)}:all=1[ambience]"
-        )
+        chain = [
+            f"[{ambience_index}:a]aresample={MIX_SAMPLE_RATE}",
+            "aformat=sample_fmts=fltp:channel_layouts=stereo",
+            f"volume={ambience_gain:g}dB",
+            *_acoustic_filters(ambience_controls),
+            f"atrim=duration={ambience_end - ambience_start:g}",
+            f"adelay={round(ambience_start * 1_000)}:all=1[ambience]",
+        ]
+        filters.append(",".join(chain))
         labels.append("[ambience]")
     sfx_input_index = len(dialogue) + (1 if ambience_path is not None else 0)
     for index, entry in enumerate(sfx):
         label = f"sfx{index}"
         fade_in = float(entry["fade_in_seconds"])
         fade_out = float(entry["fade_out_seconds"])
-        chain = (
-            f"[{sfx_input_index + index}:a]aresample={MIX_SAMPLE_RATE},"
-            "aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"volume={float(entry['gain_db']):g}dB,"
-            f"atrim=duration={float(entry['duration_seconds']):g}"
-        )
+        chain_parts = [
+            f"[{sfx_input_index + index}:a]aresample={MIX_SAMPLE_RATE}",
+            "aformat=sample_fmts=fltp:channel_layouts=stereo",
+            f"volume={float(entry['gain_db']):g}dB",
+            *_acoustic_filters(entry),
+            f"atrim=duration={float(entry['duration_seconds']):g}",
+        ]
+        chain = ",".join(chain_parts)
         if fade_in > 0:
             chain += f",afade=t=in:st=0:d={fade_in:g}"
         if fade_out > 0:

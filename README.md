@@ -187,6 +187,10 @@ Postproduction audio supports one ambience bed plus reviewed, timed SFX:
         "start_seconds": 1.4,
         "end_seconds": 2.2,
         "gain_db": -8.0,
+        "room_size": 35,
+        "distance": 20,
+        "position": -30,
+        "wall_material": 70,
         "fade_in_seconds": 0.02,
         "fade_out_seconds": 0.1
       }
@@ -200,6 +204,19 @@ All start/end values use the shot timeline, and gains can range from `-60` to
 natural duration and any tail beyond the shot boundary is cropped. Explicit
 ends trim the source without stretching it. Fades must fit within the audible
 portion of the source.
+
+Dialogue and SFX entries also accept four optional acoustic controls. Ambience
+uses the same names with an `ambience_` prefix, such as
+`ambience_room_size`. Neutral defaults leave the source unchanged:
+
+- `room_size` (`0–100`): dry to large hall; controls reflection timing and tail.
+- `distance` (`0–100`): close to far; rolls off highs and proximity bass.
+- `position` (`-100–100`): left to right stereo placement.
+- `wall_material` (`0–100`): soft to hard; controls reflection retention when
+  room size is above zero.
+
+These reviewed values are included in mix fingerprints. Changing any control
+therefore rebuilds the mix and final clip deterministically.
 
 ### Voice and audio workflow
 
@@ -288,8 +305,9 @@ python3 run_storyboard.py \
   --review-deck
 ```
 
-The review deck provides individual players and gain/start/end controls for
-dialogue, ambience, and SFX. **Render mix** validates the edited values, rebuilds
+The review deck provides individual players plus gain, start/end, room size,
+distance, position, and wall material controls for dialogue, ambience, and SFX.
+**Render mix** validates the edited values, rebuilds
 the existing FFmpeg mix and final clip, writes the accepted settings to the
 storyboard atomically, and reloads the video in place. The server binds only to
 `127.0.0.1`; use `--review-port` to select another port or

@@ -32,9 +32,19 @@ SFX_FIELDS = frozenset({
     "gain_db",
     "fade_in_seconds",
     "fade_out_seconds",
+    "room_size",
+    "distance",
+    "position",
+    "wall_material",
 })
 MIN_MIX_GAIN_DB = -60.0
 MAX_MIX_GAIN_DB = 12.0
+ACOUSTIC_CONTROL_RANGES = {
+    "room_size": (0.0, 100.0),
+    "distance": (0.0, 100.0),
+    "position": (-100.0, 100.0),
+    "wall_material": (0.0, 100.0),
+}
 
 
 class AudioErrorCode(str, Enum):
@@ -326,6 +336,21 @@ def _finite_number(value: object) -> bool:
     )
 
 
+def _validate_acoustic_controls(source: Mapping[str, Any], location: str,
+                                issues: list[ValidationIssue],
+                                *, prefix: str = "") -> None:
+    for field, (minimum, maximum) in ACOUSTIC_CONTROL_RANGES.items():
+        key = f"{prefix}{field}"
+        value = source.get(key, 0.0)
+        if not _finite_number(value) or not minimum <= float(value) <= maximum:
+            _issue(
+                issues,
+                AudioErrorCode.INVALID_SCHEMA,
+                f"{location}.{key}",
+                f"must be a finite number between {minimum:g} and {maximum:g}",
+            )
+
+
 def _validate_shot_audio(
     audio: object,
     video: Mapping[str, Any],
@@ -366,6 +391,9 @@ def _validate_shot_audio(
             f"{shot_location}.audio.ambience_gain_db",
             f"must be a finite number between {MIN_MIX_GAIN_DB:g} and {MAX_MIX_GAIN_DB:g} dB",
         )
+    _validate_acoustic_controls(
+        audio, f"{shot_location}.audio", issues, prefix="ambience_"
+    )
 
     ambience_start = audio.get("ambience_start_seconds", 0.0)
     ambience_end = audio.get("ambience_end_seconds", shot_duration)
@@ -512,6 +540,7 @@ def _validate_shot_audio(
                 f"{location}.gain_db",
                 f"must be a finite number between {MIN_MIX_GAIN_DB:g} and {MAX_MIX_GAIN_DB:g} dB",
             )
+            _validate_acoustic_controls(entry, location, issues)
 
         fades: dict[str, float] = {}
         for field in ("fade_in_seconds", "fade_out_seconds"):
@@ -834,6 +863,7 @@ def validate_storyboard_audio(
                     f"{line_location}.gain_db",
                     f"must be a finite number between {MIN_MIX_GAIN_DB:g} and {MAX_MIX_GAIN_DB:g} dB",
                 )
+            _validate_acoustic_controls(line, line_location, issues)
 
             end = line.get("end_seconds")
             if end is not None and (

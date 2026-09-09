@@ -127,6 +127,10 @@ class StoryboardAudioTests(unittest.TestCase):
                 "gain_db": -10.0,
                 "fade_in_seconds": 0.01,
                 "fade_out_seconds": 0.02,
+                "room_size": 35.0,
+                "distance": 20.0,
+                "position": -30.0,
+                "wall_material": 70.0,
             }
         ]
 
@@ -143,6 +147,8 @@ class StoryboardAudioTests(unittest.TestCase):
                 "start_seconds": 5.0,
                 "gain_db": 13.0,
                 "fade_in_seconds": 0.2,
+                "room_size": 101.0,
+                "position": -101.0,
                 "unknown": True,
             },
             {
@@ -163,6 +169,8 @@ class StoryboardAudioTests(unittest.TestCase):
         self.assertIn("between -60 and 12 dB", messages)
         self.assertIn("file does not exist", messages)
         self.assertIn("finite non-negative number", messages)
+        self.assertIn("room_size", messages)
+        self.assertIn("position", messages)
 
     def test_rejects_missing_ambience_and_invalid_gain(self) -> None:
         self.storyboard["shots"][0]["audio"].update(

@@ -34,7 +34,8 @@ are approved, assembly and mixing are deterministic and automatic.
 
 The linked shot deck also acts as a localhost audio review console when started
 with `run_storyboard.py --review-deck`. Each dialogue, ambience, and SFX layer
-has an independent player plus gain, timeline start, and timeline end controls.
+has an independent player plus gain, timeline start/end, room size, distance,
+stereo position, and wall material controls.
 Rendering validates the complete shot, rebuilds its FFmpeg mix and final video,
 atomically persists the accepted values in `storyboard.json`, and reloads the
 video in place for another review pass.
@@ -127,6 +128,12 @@ Each production `sfx` entry contains:
 - `end_seconds`: optional shot-relative end; the source plays naturally when
   omitted.
 - `gain_db`: optional finite gain, default `0.0`.
+- `room_size`: optional `0–100` reflection timing and tail, default `0` (dry).
+- `distance`: optional `0–100` air-absorption and proximity filtering, default
+  `0` (close/unfiltered).
+- `position`: optional `-100–100` stereo balance, default `0` (center).
+- `wall_material`: optional `0–100` reflection retention from soft to hard,
+  default `0`; it has no audible effect while `room_size` is `0`.
 - `fade_in_seconds`: optional non-negative fade, default `0.0`.
 - `fade_out_seconds`: optional non-negative fade, default `0.0`.
 
@@ -176,7 +183,11 @@ Ambience remains a separate optional layer. Add `ambience_gain_db` so its
 reviewed level is explicit and fingerprinted rather than baked into an
 unrecorded manual edit. `ambience_start_seconds` and
 `ambience_end_seconds` optionally constrain its shot-relative range. Dialogue
-entries likewise accept optional `gain_db` and `end_seconds` values.
+entries likewise accept optional `gain_db` and `end_seconds` values. All three
+layer types support the four acoustic controls; ambience stores them with an
+`ambience_` prefix. The mixer maps distance to high/low-pass filters, room size
+to early-reflection delay and decay, wall material to reflection retention, and
+position to stereo balance. Every value participates in the mix fingerprint.
 
 ## Candidate Generation Contract
 
@@ -296,6 +307,8 @@ Exit result: qualified pass documented in
 - [x] Add the token-protected localhost review deck with per-layer gain,
   start, and end controls, atomic storyboard persistence, mix rebuilding, and
   in-place final-video refresh.
+- [x] Add per-layer room size, distance, stereo position, and wall material
+  controls with validated deterministic FFmpeg mappings and fingerprints.
 - [x] Verify dialogue, authored sound layers, final balance, and lip sync beneath
   the shot-03 final video with the project owner.
 

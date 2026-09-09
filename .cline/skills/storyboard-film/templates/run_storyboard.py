@@ -99,10 +99,26 @@ def deck_asset_url(path: Path, deck_dir: Path) -> str:
 
 
 def deck_timing_controls(kind: str, layer_id: str, start: object, end: object,
-                         gain: object, duration: float) -> str:
+                         gain: object, duration: float, source: dict,
+                         *, prefix: str = "") -> str:
     escaped_kind = html.escape(kind, quote=True)
     escaped_id = html.escape(layer_id, quote=True)
     end_value = "" if end is None else f"{float(end):g}"
+    acoustic_controls = []
+    for field, label, minimum, maximum, low, high, description in (
+        ("room_size", "Room size", 0, 100, "Dry", "Large hall", "Reflection timing and tail"),
+        ("distance", "Distance", 0, 100, "Close", "Far", "Air absorption and proximity"),
+        ("position", "Position", -100, 100, "Left", "Right", "Stereo placement"),
+        ("wall_material", "Wall material", 0, 100, "Soft", "Hard", "Reflection retention"),
+    ):
+        value = float(source.get(f"{prefix}{field}", 0))
+        acoustic_controls.append(
+            f'<label title="{description}">{label}'
+            f'<div class="acoustic-control"><span>{low}</span>'
+            f'<input class="acoustic-slider" data-field="{field}" type="range" '
+            f'min="{minimum}" max="{maximum}" step="1" value="{value:g}">'
+            f'<span>{high}</span><output>{value:g}</output></div></label>'
+        )
     return (
         f'<div class="layer-controls" data-layer-kind="{escaped_kind}" '
         f'data-layer-id="{escaped_id}">'
@@ -115,7 +131,8 @@ def deck_timing_controls(kind: str, layer_id: str, start: object, end: object,
         f'type="number" min="0" max="{duration:g}" step="0.05" value="{float(start):g}"></label>'
         f'<label>End <span class="unit">seconds</span><input data-field="end_seconds" '
         f'type="number" min="0" max="{duration:g}" step="0.05" value="{end_value}" '
-        'placeholder="natural"></label></div>'
+        'placeholder="natural"></label>'
+        f'<div class="acoustic-controls">{"".join(acoustic_controls)}</div></div>'
     )
 
 
@@ -132,6 +149,11 @@ document.querySelectorAll('.gain-control').forEach((control) => {{
     const number = control.querySelector('.gain-number');
     slider.addEventListener('input', () => {{ number.value = slider.value; }});
     number.addEventListener('input', () => {{ slider.value = number.value; }});
+}});
+document.querySelectorAll('.acoustic-control').forEach((control) => {{
+    const slider = control.querySelector('.acoustic-slider');
+    const output = control.querySelector('output');
+    slider.addEventListener('input', () => {{ output.value = slider.value; }});
 }});
 document.querySelector('#render-mix').addEventListener('click', async () => {{
     const button = document.querySelector('#render-mix');
@@ -199,7 +221,7 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
             f'<p>{html.escape(str(line.get("text", "")))}</p>'
             f'<div class="asset-status">Dialogue {"cached" if cached else "missing"}</div>'
             f'{player}'
-            f'{deck_timing_controls("dialogue", str(line.get("id", "")), line.get("start_seconds", 0), line.get("end_seconds"), line.get("gain_db", 0), duration)}'
+            f'{deck_timing_controls("dialogue", str(line.get("id", "")), line.get("start_seconds", 0), line.get("end_seconds"), line.get("gain_db", 0), duration, line)}'
             '</li>'
         )
 
@@ -213,7 +235,7 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
         lines.append(
             '<li class="audio-layer"><div class="line-meta"><strong>Ambience</strong>'
             f'<span>{html.escape(Path(ambience_value).name)}</span></div>{player}'
-            f'{deck_timing_controls("ambience", "ambience", audio.get("ambience_start_seconds", 0), audio.get("ambience_end_seconds", duration), audio.get("ambience_gain_db", 0), duration)}'
+            f'{deck_timing_controls("ambience", "ambience", audio.get("ambience_start_seconds", 0), audio.get("ambience_end_seconds", duration), audio.get("ambience_gain_db", 0), duration, audio, prefix="ambience_")}'
             '</li>'
         )
     for entry in audio.get("sfx", []):
@@ -225,7 +247,7 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
             '<li class="audio-layer"><div class="line-meta">'
             f'<strong>{html.escape(str(entry.get("id", "SFX")))}</strong>'
             f'<span>{html.escape(Path(entry["file"]).name)}</span></div>{player}'
-            f'{deck_timing_controls("sfx", str(entry.get("id", "")), entry.get("start_seconds", 0), entry.get("end_seconds"), entry.get("gain_db", 0), duration)}'
+            f'{deck_timing_controls("sfx", str(entry.get("id", "")), entry.get("start_seconds", 0), entry.get("end_seconds"), entry.get("gain_db", 0), duration, entry)}'
             '</li>'
         )
     mix_value = audio.get("mix_file")
@@ -426,6 +448,11 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         .layer-controls input {{ width: 100%; min-height: 34px; margin-top: 5px; color: #e8f1ff; background: #061426; border: 1px solid #315b7c; }}
         .gain-control {{ display: grid; grid-template-columns: 1fr 72px; gap: 8px; }}
         .gain-slider {{ accent-color: #57c4df; }}
+        .acoustic-controls {{ grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; padding-top: 4px; }}
+        .acoustic-control {{ display: grid; grid-template-columns: auto minmax(80px, 1fr) auto 34px; align-items: center; gap: 7px; margin-top: 5px; }}
+        .acoustic-control span {{ color: #58758d; font-size: 0.66rem; text-transform: none; }}
+        .acoustic-control output {{ color: #d9eafa; font: 0.75rem "SFMono-Regular", Consolas, monospace; text-align: right; }}
+        .acoustic-slider {{ min-height: 24px !important; margin: 0 !important; accent-color: #d6a84b; }}
         .render-actions {{ display: flex; align-items: center; gap: 14px; margin-top: 14px; }}
         #render-mix {{ padding: 10px 16px; color: #04111e; font-weight: 800; background: #69d0e6; border: 0; cursor: pointer; }}
         #render-mix:disabled {{ cursor: wait; opacity: 0.55; }}
@@ -437,6 +464,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
             img {{ max-height: none; }}
             .layer-controls {{ grid-template-columns: 1fr 1fr; }}
             .layer-controls label:first-child {{ grid-column: 1 / -1; }}
+            .acoustic-controls {{ grid-template-columns: 1fr; }}
         }}
         @media (max-width: 520px) {{
             header, main {{ width: min(100% - 24px, 1500px); }}
