@@ -16,7 +16,7 @@ storyboard's configured managed voice provider; the bundled implementation is
 Pocket TTS Raven because GPT Audio Mini does not support voice cloning.
 
 The reference implementation is the `The-Repairman` project in the
-`ai-video-generator` repository: source scene → 11-shot storyboard → per-shot
+`ai-film-maker` repository: source scene → 11-shot storyboard → per-shot
 and reference-anchor prompt files → `storyboard.json` → automated start-image
 + clip generation → BOM.
 

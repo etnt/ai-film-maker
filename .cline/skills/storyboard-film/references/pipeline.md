@@ -1,6 +1,6 @@
 # Pipeline — 7 stages from source text to finished film
 
-Worked example: `The-Repairman` project in the `ai-video-generator` repo
+Worked example: `The-Repairman` project in the `ai-film-maker` repo
 (11 shots, 107 s, ≈ $20.72 base cost at 1080p). Commands assume that repo
 layout; adapt paths per project.
 

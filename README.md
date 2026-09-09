@@ -1,4 +1,4 @@
-# AI Video Generator
+# AI Film Maker
 
 Two Python scripts that generate video clips via the
 [OpenRouter video-generation API](https://openrouter.ai/docs/guides/overview/multimodal/video-generation).
@@ -21,8 +21,8 @@ voice production additionally uses the local Raven executable and requires
 ## Setup
 
 ```bash
-git clone --recurse-submodules https://github.com/etnt/ai-video-generator.git
-cd ai-video-generator
+git clone --recurse-submodules https://github.com/etnt/ai-film-maker.git
+cd ai-film-maker
 export OPENROUTER_API_KEY=sk-or-v1-...   # https://openrouter.ai/settings/keys
 ```
 
@@ -99,7 +99,9 @@ The installer builds in isolation and publishes a versioned installation under
 `~/Library/Caches/ai-video-generator/pocket-tts-raven/` only after a successful
 server health check. Its schema-v2 manifest verifies every executable, runtime
 library, model, and bundled notice by path, size, and SHA-256. Normal storyboard
-runs never build or download models.
+runs never build or download models. The cache retains the legacy
+`ai-video-generator` namespace after the repository rename so existing verified
+installations remain reusable.
 The accepted production profile defaults to int8 weights, temperature `0.20`,
 four solver steps, automatic threads, and comma softening.
 
@@ -240,25 +242,6 @@ inputs and a successful `ffprobe` stream/duration check, so interrupted or
 corrupt artifacts are rebuilt. `--create-deck` shows each line's character,
 voice ID, start time, dialogue cache state, playable mix, and final-clip status.
 
-For interactive audio balancing, serve the deck locally:
-
-```bash
-python3 run_storyboard.py \
-  --storyboard Deathworld/storyboard.json \
-  --review-deck
-```
-
-The review deck provides individual players and gain/start/end controls for
-dialogue, ambience, and SFX. **Render mix** validates the edited values, rebuilds
-the existing FFmpeg mix and final clip, writes the accepted settings to the
-storyboard atomically, and reloads the video in place. The server binds only to
-`127.0.0.1`; use `--review-port` to select another port or
-`--no-open-browser` to suppress automatic browser launch.
-
-<a href="screenshots/interactive-review-1.jpeg"><img src="screenshots/interactive-review-1.jpeg" alt="Interactive Review screenshot" width="19%"></a>
-<a href="screenshots/interactive-review-2.jpeg"><img src="screenshots/interactive-review-2.jpeg" alt="Interactive Review screenshot" width="19%"></a>
-
-
 Generate a blinded quality/performance comparison between Raven's upstream
 profile and the four-step production candidate with one or more explicitly
 consented references:
@@ -294,6 +277,26 @@ To actually create the video clips in the storyboard you use the
 python3 run_storyboard.py --video-model 'minimax/hailuo-3' --video-resolution 2K \
                           --shots shot-01 --storyboard ./The-Repairman/storyboard.json
 ```
+
+### Interactive audio balancing
+
+For interactive audio balancing, serve the deck locally:
+
+```bash
+python3 run_storyboard.py \
+  --storyboard Deathworld/storyboard.json \
+  --review-deck
+```
+
+The review deck provides individual players and gain/start/end controls for
+dialogue, ambience, and SFX. **Render mix** validates the edited values, rebuilds
+the existing FFmpeg mix and final clip, writes the accepted settings to the
+storyboard atomically, and reloads the video in place. The server binds only to
+`127.0.0.1`; use `--review-port` to select another port or
+`--no-open-browser` to suppress automatic browser launch.
+
+<a href="screenshots/interactive-review-1.jpeg"><img src="screenshots/interactive-review-1.jpeg" alt="Interactive Review screenshot" width="19%"></a>
+<a href="screenshots/interactive-review-2.jpeg"><img src="screenshots/interactive-review-2.jpeg" alt="Interactive Review screenshot" width="19%"></a>
 
 
 ## Single clip: `generate_video.py`
