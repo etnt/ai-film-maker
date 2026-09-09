@@ -1,0 +1,379 @@
+# Stable Audio 3 MLX Foley Implementation Plan
+
+## Status
+
+Proposed. Phase 0 model evaluation is complete: Stable Audio 3 MLX `sm-sfx`
+produced plausible short, single-event Foley but did not reliably produce
+compound scenes or subtle continuous ambience. See
+[`stable-audio-3-mlx-evaluation.md`](stable-audio-3-mlx-evaluation.md).
+
+This plan supersedes the execution phases in
+[`stable-audio-open-small-implementation-plan.md`](stable-audio-open-small-implementation-plan.md).
+
+## End Goal
+
+Add a reproducible, human-reviewed Foley workflow to the storyboard pipeline:
+
+1. Declare individual Foley cues with explicit timing and mix parameters.
+2. Generate fixed-seed candidates locally with Stable Audio 3 MLX when needed.
+3. Require a person to approve and trim a candidate before production use.
+4. Normalize approved assets and record their provenance.
+5. Mix approved Foley, dialogue, and a separately supplied ambience bed into an
+   exact-duration shot track.
+6. Reuse unchanged generation and mix outputs through validated fingerprints.
+
+Creative sound design remains human-guided. Once assets, timestamps, and levels
+are approved, assembly and mixing are deterministic and automatic.
+
+## Non-goals
+
+- Generating a complete scene soundtrack from one prose prompt.
+- Using `sm-sfx` as the source of subtle continuous ambience beds.
+- Automatically splitting an `Audio:` paragraph into Foley events.
+- Automatically approving, trimming, ranking, or publishing generated audio.
+- Inferring precise event timing from video.
+- Replacing Pocket TTS Raven for dialogue.
+- Replacing FFmpeg for normalization, mixing, or muxing.
+
+## Existing Foundation
+
+The repository already provides the downstream pieces this plan should extend:
+
+- `storyboard_audio.py` validates dialogue, paths, modes, and timing offline.
+- `storyboard_media.build_shot_mix` places dialogue at `start_seconds`, loops an
+  optional `audio.ambience_file`, emits an exact-duration 48 kHz stereo PCM16
+  mix, and fingerprints its inputs.
+- `run_storyboard.py` exposes dialogue validation, dialogue generation,
+  audio-only generation, mix-only operation, dry runs, selected shots, and
+  forced audio regeneration.
+- The root runner and storyboard-film template copies are kept byte-identical.
+
+The first implementation phase therefore extends the mixer with timed file
+inputs. It does not begin with model installation.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[storyboard.json audio.sfx] --> B[Offline validator]
+    B --> C{Approved file exists?}
+    C -->|yes| D[Deterministic shot mixer]
+    C -->|no| E[Candidate generator command]
+    E --> F[Stable Audio 3 MLX sm-sfx]
+    F --> G[Candidate WAVs and provenance]
+    G --> H[Human review and trim]
+    H --> I[Approved canonical Foley WAV]
+    I --> D
+    J[Dialogue WAVs] --> D
+    K[Separate ambience WAV] --> D
+    D --> L[Exact-duration shot mix]
+    L --> M[Final video mux]
+```
+
+Generation and production mixing are intentionally separate. A normal mix run
+must never install packages, download weights, invoke a model, or select a
+candidate implicitly.
+
+## Storyboard Contract
+
+Add optional timed Foley entries under the existing shot-level `audio` object:
+
+```json
+{
+  "audio": {
+    "mode": "postproduction",
+    "ambience_file": "Deathworld/audio/ambience/shot-03.wav",
+    "ambience_gain_db": -24.0,
+    "sfx": [
+      {
+        "id": "chair-creak",
+        "file": "Deathworld/audio/sfx/shot-03-chair-creak.wav",
+        "start_seconds": 0.4,
+        "gain_db": -10.0,
+        "fade_in_seconds": 0.01,
+        "fade_out_seconds": 0.1
+      }
+    ],
+    "mix_file": "Deathworld/audio/mixes/shot-03.wav",
+    "output_file": "Deathworld/clips/final/shot-03.mp4"
+  }
+}
+```
+
+Each production `sfx` entry contains:
+
+- `id`: non-empty and unique within the shot.
+- `file`: approved local WAV path contained by the storyboard project root.
+- `start_seconds`: explicit non-negative placement on the shot timeline.
+- `gain_db`: optional finite gain, default `0.0`.
+- `fade_in_seconds`: optional non-negative fade, default `0.0`.
+- `fade_out_seconds`: optional non-negative fade, default `0.0`.
+
+The first release does not place generation prompts or mutable candidate state
+inside production `sfx` entries. The storyboard describes approved mix inputs,
+not requests awaiting editorial decisions.
+
+## Validation Contract
+
+Offline validation must reject:
+
+- A non-array `audio.sfx` value.
+- Unknown fields in an SFX entry.
+- Missing, empty, or duplicate IDs.
+- Unsafe or missing file paths.
+- Non-WAV or unreadable assets.
+- Negative, non-finite, or out-of-shot start times.
+- Non-finite gain values outside a documented conservative range.
+- Negative fades or fades longer than the source asset.
+- An event whose audible range cannot fit on the shot timeline.
+- Reuse of an output path as an input path.
+
+Validation should inspect media without importing MLX or requiring model
+weights. `--validate-dialogue` should be generalized to `--validate-audio`, with
+the old flag retained as a compatibility alias for at least one release.
+
+## Mixing Contract
+
+Extend `build_shot_mix` to treat each approved SFX file as another explicit
+FFmpeg input:
+
+1. Inspect and checksum each source WAV.
+2. Resample to 48 kHz and convert to stereo float samples in the filter graph.
+3. Apply gain and edge fades.
+4. Delay by `start_seconds`.
+5. Mix with dialogue and optional ambience without automatic normalization.
+6. Apply the existing final limiter.
+7. Pad or trim only the final mix to the exact shot duration.
+8. Publish the PCM16 WAV and sidecar atomically.
+
+The mix fingerprint must include, in stable list order, every SFX ID, relative
+path, SHA-256, source duration, start time, gain, and fade value. Any source or
+parameter change invalidates reuse.
+
+Ambience remains a separate optional layer. Add `ambience_gain_db` so its
+reviewed level is explicit and fingerprinted rather than baked into an
+unrecorded manual edit.
+
+## Candidate Generation Contract
+
+Provide a manual command for isolated candidate generation:
+
+```bash
+python3 generate_foley.py \
+  --prompt "the creaking sound of a heavy man sitting down in a leather arm chair" \
+  --duration 5 \
+  --seed 4203 \
+  --candidates 3 \
+  --output-dir Deathworld/audio/candidates/shot-03-chair-creak
+```
+
+The command should:
+
+- Require an explicitly installed and validated Stable Audio 3 MLX runtime.
+- Use the pinned `sm-sfx` DiT and `same-s` decoder.
+- Default to five seconds, eight steps, and CFG 1.0.
+- Generate one concrete event per prompt.
+- Use explicit or deterministically derived candidate seeds.
+- Preserve raw candidates without silently choosing one.
+- Record prompt, seed, model and runtime revisions, settings, timings, memory,
+  WAV metadata, clipping measurements, and checksums in a report.
+- Fail rather than publish partial or malformed candidates.
+
+Generated candidate directories remain untracked. The command does not update
+`storyboard.json` and does not promote a candidate into production.
+
+## Approval and Trimming Contract
+
+Promotion is an explicit editorial operation. A focused command may assist:
+
+```bash
+python3 approve_foley.py \
+  --candidate Deathworld/audio/candidates/shot-03-chair-creak/candidate-02.wav \
+  --trim-start 1.15 \
+  --trim-end 3.05 \
+  --output Deathworld/audio/sfx/shot-03-chair-creak.wav
+```
+
+The approval step should:
+
+- Require the candidate report and verify the source checksum.
+- Trim with FFmpeg using explicit boundaries supplied by the reviewer.
+- Add short explicit fades when requested.
+- Normalize format to 48 kHz stereo PCM16 without peak-normalizing loudness.
+- Write the approved WAV and provenance sidecar atomically.
+- Record reviewer, review date, source checksum, trim bounds, output checksum,
+  prompt, seed, model revision, runtime revision, and normalization policy.
+- Refuse to overwrite an approved asset unless `--force` is supplied.
+
+The reviewer still decides whether the event is recognizable, clean, free of
+unwanted voices or music, and appropriate for the scene.
+
+## Runtime Contract
+
+The Stable Audio 3 runtime remains isolated from the repository interpreter.
+Setup should pin:
+
+- Runtime source revision `779434a908193105335fd8d833418603625b2859`.
+- Weight revision `da6edc54ddba10bfd79a077102ded687f80e882b`.
+- `sm-sfx` DiT, `same-s` encoder/decoder, and T5Gemma weights only.
+- Python and MLX package versions recorded by the evaluation.
+
+Use the Hugging Face cache for model weights and a platform cache for the
+runtime environment and installation manifest. On the evaluated network,
+disable Xet and use standard HTTPS because Xet/CAS returned HTTP 403.
+
+Normal storyboard validation and mixing must work when this runtime is absent.
+Only candidate generation depends on MLX.
+
+## CLI Behavior
+
+Revise the audio commands around the generation/approval boundary:
+
+- `--validate-audio`: validate dialogue, ambience, approved SFX, timing, paths,
+  and output contracts without loading a model.
+- `--voices-only`: retain current dialogue generation behavior.
+- `--audio-only`: generate/reuse dialogue, then mix approved ambience and SFX;
+  do not generate Foley candidates.
+- `--mix-audio`: perform no generation; require existing approved inputs, build
+  mixes, and mux existing raw clips.
+- `--force-audio`: retain dialogue regeneration behavior and force mix rebuilds;
+  do not regenerate or replace approved Foley assets.
+- `--dry-run`: report dialogue generation/reuse and mix inputs/reuse, including
+  every SFX placement and level.
+- `--shots`: constrain validation, dialogue, mixing, and muxing consistently.
+
+Candidate generation and approval remain explicit commands rather than modes of
+the main storyboard runner in the first release.
+
+## Implementation Phases
+
+### Phase 0: Model feasibility
+
+- [x] Pin and install Stable Audio 3 MLX on the target Apple Silicon Mac.
+- [x] Evaluate abstract ambience, compound events, and single-event Foley.
+- [x] Record performance, media validity, clipping, and listening outcomes.
+- [x] Approve the model only for short, reviewed, single-event Foley.
+
+Exit result: qualified pass documented in
+[`stable-audio-3-mlx-evaluation.md`](stable-audio-3-mlx-evaluation.md).
+
+### Phase 1: Approved Foley mixing
+
+- [ ] Define and validate the `audio.sfx[]` and `ambience_gain_db` schema.
+- [ ] Extend `build_shot_mix` with timed SFX, gain, fades, fingerprints, cache
+  invalidation, atomic output, and exact-duration enforcement.
+- [ ] Add `--validate-audio` while retaining `--validate-dialogue` as an alias.
+- [ ] Update runner and storyboard-film template copies together.
+- [ ] Add one manually approved test fixture and configure a single proof shot.
+- [ ] Verify dialogue, ambience, and Foley together beneath the final video.
+
+Exit criteria: an existing approved Foley WAV can be validated, placed,
+fingerprinted, mixed, reused, invalidated, and muxed without any model runtime.
+
+### Phase 2: Isolated MLX setup and generation
+
+- [ ] Implement an explicit setup command with platform, disk, dependency,
+  license, revision, model-access, and installation-manifest checks.
+- [ ] Install the pinned runtime outside the repository environment.
+- [ ] Download only the required `sm-sfx`, SAME-S, and T5Gemma weights.
+- [ ] Implement a structured worker or subprocess boundary for generation.
+- [ ] Implement `generate_foley.py` with fixed seeds, candidate reports, media
+  checks, clipping checks, atomic publication, and actionable failures.
+- [ ] Prove multiple serial requests without unnecessary model setup work.
+
+Exit criteria: a clean machine can explicitly install the runtime and generate
+reproducible candidate sets, while normal storyboard commands remain independent
+of MLX and network access.
+
+### Phase 3: Review and promotion
+
+- [ ] Define the candidate report and approved-asset provenance schemas.
+- [ ] Implement `approve_foley.py` with checksum verification, explicit trim
+  bounds, optional fades, format normalization, and atomic publication.
+- [ ] Add review documentation and listening criteria.
+- [ ] Prove that changing the source, trim, normalization policy, or output
+  invalidates provenance checks.
+- [ ] Keep candidates ignored while defining whether approved Foley WAVs are
+  stored in Git or reproduced as project build artifacts.
+
+Exit criteria: a reviewed candidate can become a canonical production asset
+without manual, unrecorded FFmpeg steps.
+
+### Phase 4: Storyboard rollout
+
+- [ ] Classify each storyboard `Audio:` cue as dialogue, ambience, discrete
+  Foley, music, or native video sound.
+- [ ] Split only discrete Foley into one-event generation prompts.
+- [ ] Generate and review candidates cue by cue.
+- [ ] Record approved files, timestamps, gain, and fades in `storyboard.json`.
+- [ ] Run audio-only and mix-only workflows across selected shots.
+- [ ] Review every final mix beneath dialogue before wider rollout.
+
+Exit criteria: selected shots rebuild deterministically from approved layers,
+and no generated candidate enters a production mix without recorded approval.
+
+## Test Strategy
+
+### Offline unit tests
+
+- Schema types, defaults, unknown fields, and duplicate IDs.
+- Safe paths, missing files, and input/output collisions.
+- Timing bounds, source duration, gain range, and fade constraints.
+- SFX fingerprint stability and invalidation for every field.
+- FFmpeg filter construction for zero, one, and multiple SFX entries.
+- Mix reuse, forced rebuild, corrupt sidecars, and corrupt output WAVs.
+- Existing dialogue-only and ambience-only behavior.
+- Runner/template parity and all command-mode combinations.
+
+### Media integration tests
+
+- Mono and stereo SFX inputs with differing sample rates.
+- Placement accuracy for a transient at a known timestamp.
+- Gain and fade behavior within documented tolerances.
+- Exact final duration, 48 kHz, stereo, PCM16, and one audio stream.
+- Simultaneous dialogue, ambience, and SFX without clipping after limiting.
+
+### Opt-in model tests
+
+- Installation manifest and pinned file checks.
+- One short fixed-seed generation with valid WAV metadata.
+- Candidate report completeness and checksum verification.
+- Two requests through one runtime lifecycle.
+- Clear skip behavior when MLX or weights are unavailable.
+
+### Listening gates
+
+- The event is recognizable without seeing its prompt.
+- No unintended speech, voices, music, repetition, or unrelated dominant cue.
+- No objectionable clipping, edge click, codec artifact, or excessive room
+  coloration.
+- Timing supports the visible action.
+- Gain and spectrum do not harm dialogue intelligibility.
+
+## Acceptance Criteria
+
+The first production-capable release is complete when:
+
+1. Storyboards can declare zero or more approved timed Foley files per shot.
+2. Offline validation rejects unsafe, missing, malformed, or mistimed entries.
+3. The mixer deterministically combines dialogue, optional ambience, and SFX
+   into an exact-duration 48 kHz stereo PCM16 WAV.
+4. Mix fingerprints include every source checksum and mix parameter.
+5. Unchanged runs reuse valid mixes; source or parameter changes rebuild them.
+6. Normal validation and mixing require no MLX runtime or network access.
+7. Candidate generation uses the pinned Stable Audio 3 MLX runtime and records
+   complete reproducibility metadata.
+8. Candidate promotion requires explicit human selection and trim bounds.
+9. One proof shot passes technical validation and listening review beneath
+   dialogue before rollout.
+10. Existing dialogue-only storyboards retain their current behavior.
+
+## Deferred Work
+
+- Automatic audio-cue decomposition.
+- Video-conditioned Foley or automatic synchronization.
+- Automatic candidate ranking or semantic quality scoring.
+- Loudness targeting beyond explicit reviewed gains and final limiting.
+- A generated continuous-ambience provider.
+- Music generation and mixing policy.
+- Hosted providers and non-Apple-Silicon inference backends.
