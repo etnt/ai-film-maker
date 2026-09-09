@@ -107,11 +107,14 @@ def deck_timing_controls(kind: str, layer_id: str, start: object, end: object,
     acoustic_controls = []
     for field, label, minimum, maximum, low, high, description in (
         ("room_size", "Room size", 0, 100, "Dry", "Large hall", "Reflection timing and tail"),
+        ("reverb_amount", "Reverb amount", 0, 100, "Dry", "Full wet", "Audible balance of direct sound and reflections"),
         ("distance", "Distance", 0, 100, "Close", "Far", "Air absorption and proximity"),
         ("position", "Position", -100, 100, "Left", "Right", "Stereo placement"),
-        ("wall_material", "Wall material", 0, 100, "Soft", "Hard", "Reflection retention"),
+        ("wall_material", "Wall material", 0, 100, "Soft", "Hard", "Reflected high-frequency damping"),
     ):
-        value = float(source.get(f"{prefix}{field}", 0))
+        default = 50 if field == "reverb_amount" \
+            and float(source.get(f"{prefix}room_size", 0)) > 0 else 0
+        value = float(source.get(f"{prefix}{field}", default))
         acoustic_controls.append(
             f'<label title="{description}">{label}'
             f'<div class="acoustic-control"><span>{low}</span>'

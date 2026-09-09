@@ -129,11 +129,13 @@ Each production `sfx` entry contains:
   omitted.
 - `gain_db`: optional finite gain, default `0.0`.
 - `room_size`: optional `0–100` reflection timing and tail, default `0` (dry).
+- `reverb_amount`: optional `0–100` equal-power dry/reflection balance. Existing
+  entries with nonzero room size and no amount use `50` for compatibility.
 - `distance`: optional `0–100` air-absorption and proximity filtering, default
   `0` (close/unfiltered).
 - `position`: optional `-100–100` stereo balance, default `0` (center).
-- `wall_material`: optional `0–100` reflection retention from soft to hard,
-  default `0`; it has no audible effect while `room_size` is `0`.
+- `wall_material`: optional `0–100` reflected-signal damping from soft to hard,
+  default `0`; it has no audible effect without room reflections.
 - `fade_in_seconds`: optional non-negative fade, default `0.0`.
 - `fade_out_seconds`: optional non-negative fade, default `0.0`.
 
@@ -184,10 +186,11 @@ reviewed level is explicit and fingerprinted rather than baked into an
 unrecorded manual edit. `ambience_start_seconds` and
 `ambience_end_seconds` optionally constrain its shot-relative range. Dialogue
 entries likewise accept optional `gain_db` and `end_seconds` values. All three
-layer types support the four acoustic controls; ambience stores them with an
+layer types support the five acoustic controls; ambience stores them with an
 `ambience_` prefix. The mixer maps distance to high/low-pass filters, room size
-to early-reflection delay and decay, wall material to reflection retention, and
-position to stereo balance. Every value participates in the mix fingerprint.
+to early-reflection delay and decay, reverb amount to an equal-power dry/wet
+blend, wall material to reflected-only high-frequency damping, and position to
+static stereo balance. Every value participates in the mix fingerprint.
 
 ## Candidate Generation Contract
 
@@ -309,6 +312,8 @@ Exit result: qualified pass documented in
   in-place final-video refresh.
 - [x] Add per-layer room size, distance, stereo position, and wall material
   controls with validated deterministic FFmpeg mappings and fingerprints.
+- [x] Add independent reverb amount, split room processing into direct and
+  reflected branches, and limit wall-material damping to reflections.
 - [x] Verify dialogue, authored sound layers, final balance, and lip sync beneath
   the shot-03 final video with the project owner.
 
@@ -426,6 +431,16 @@ The first production-capable release is complete when:
 
 ## Deferred Work
 
+- Impulse-response room profiles using FFmpeg `afir`. This requires approved IR
+  WAV assets, path validation, checksums, channel rules, normalization,
+  provenance/licensing, a review-deck selector, and a deterministic fallback.
+- Dynamic position automation using timed position keyframes and an explicit
+  interpolation curve; the current Position control remains static per layer.
+- Binaural headphone rendering using FFmpeg `headphone`. This requires approved
+  HRIR assets, checksums, channel mapping, and a headphone-specific output and
+  listening-review mode.
+- Stereo Width. Defer until phase and mono-translation risks are measured,
+  especially for dialogue.
 - Automatic audio-cue decomposition.
 - Video-conditioned Foley or automatic synchronization.
 - Automatic candidate ranking or semantic quality scoring.

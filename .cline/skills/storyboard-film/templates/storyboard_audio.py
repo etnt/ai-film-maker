@@ -33,6 +33,7 @@ SFX_FIELDS = frozenset({
     "fade_in_seconds",
     "fade_out_seconds",
     "room_size",
+    "reverb_amount",
     "distance",
     "position",
     "wall_material",
@@ -41,6 +42,7 @@ MIN_MIX_GAIN_DB = -60.0
 MAX_MIX_GAIN_DB = 12.0
 ACOUSTIC_CONTROL_RANGES = {
     "room_size": (0.0, 100.0),
+    "reverb_amount": (0.0, 100.0),
     "distance": (0.0, 100.0),
     "position": (-100.0, 100.0),
     "wall_material": (0.0, 100.0),

@@ -184,6 +184,7 @@ class StoryboardMediaTests(unittest.TestCase):
     def test_applies_per_layer_acoustic_controls(self) -> None:
         self.shot["dialogue"][0].update({
             "room_size": 40.0,
+            "reverb_amount": 35.0,
             "distance": 60.0,
             "position": 50.0,
             "wall_material": 75.0,
@@ -196,10 +197,32 @@ class StoryboardMediaTests(unittest.TestCase):
         ]
 
         self.assertEqual(sidecar["dialogue"][0]["room_size"], 40.0)
+        self.assertEqual(sidecar["dialogue"][0]["reverb_amount"], 35.0)
         self.assertIn("highpass=f=128", filter_graph)
         self.assertIn("lowpass=f=6300", filter_graph)
-        self.assertIn("aecho=0.8:0.7:26|52:0.1952|0.1074", filter_graph)
+        self.assertIn("asplit=2[dialogue0dry][dialogue0wetinput]", filter_graph)
+        self.assertIn("aecho=0:1:26|52:0.22|0.121", filter_graph)
+        self.assertIn("lowpass=f=9625", filter_graph)
+        self.assertIn("volume=0.522499[dialogue0wet]", filter_graph)
         self.assertIn("stereotools=balance_out=0.5", filter_graph)
+
+    def test_zero_reverb_amount_keeps_nonzero_room_size_dry(self) -> None:
+        self.shot["dialogue"][0].update({
+            "room_size": 40.0,
+            "reverb_amount": 0.0,
+            "wall_material": 75.0,
+        })
+
+        result = build_shot_mix(self.shot, self.base)
+        sidecar = json.loads(result.sidecar_path.read_text(encoding="utf-8"))
+        filter_graph = sidecar["ffmpeg_argv"][
+            sidecar["ffmpeg_argv"].index("-filter_complex") + 1
+        ]
+
+        self.assertEqual(sidecar["dialogue"][0]["room_size"], 40.0)
+        self.assertEqual(sidecar["dialogue"][0]["reverb_amount"], 0.0)
+        self.assertNotIn("aecho=", filter_graph)
+        self.assertNotIn("dialogue0wet", filter_graph)
 
     def test_builds_sfx_only_mix_with_explicit_ambience_gain(self) -> None:
         ambience_path = self.base / "audio" / "ambience" / "room.wav"

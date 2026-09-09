@@ -26,7 +26,7 @@ from storyboard_audio import (
 
 
 MIX_SIDECAR_SCHEMA_VERSION = 1
-MIX_POLICY_VERSION = 5
+MIX_POLICY_VERSION = 6
 MIX_SAMPLE_RATE = 48_000
 MIX_CHANNELS = 2
 DEFAULT_TAIL_MARGIN_SECONDS = 0.25
@@ -240,9 +240,14 @@ def _mix_gain(value: object, location: str) -> float:
 def _acoustic_controls(source: Mapping[str, Any], location: str,
                        *, prefix: str = "") -> dict[str, float]:
     controls: dict[str, float] = {}
+    room_size = source.get(f"{prefix}room_size", 0.0)
+    legacy_reverb_default = 50.0 if isinstance(room_size, (int, float)) \
+        and not isinstance(room_size, bool) and math.isfinite(room_size) \
+        and room_size > 0 else 0.0
     for field, (minimum, maximum) in ACOUSTIC_CONTROL_RANGES.items():
         key = f"{prefix}{field}"
-        value = source.get(key, 0.0)
+        default = legacy_reverb_default if field == "reverb_amount" else 0.0
+        value = source.get(key, default)
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
                 or not math.isfinite(value) or not minimum <= float(value) <= maximum:
             raise _failure(
@@ -254,7 +259,7 @@ def _acoustic_controls(source: Mapping[str, Any], location: str,
     return controls
 
 
-def _acoustic_filters(controls: Mapping[str, float]) -> list[str]:
+def _direct_acoustic_filters(controls: Mapping[str, float]) -> list[str]:
     filters: list[str] = []
     distance = controls["distance"]
     if distance > 0:
@@ -262,22 +267,68 @@ def _acoustic_filters(controls: Mapping[str, float]) -> list[str]:
             f"highpass=f={80 + distance * 0.8:g}",
             f"lowpass=f={12000 - distance * 95:g}",
         ))
-    room_size = controls["room_size"]
-    if room_size > 0:
-        wall_material = controls["wall_material"]
-        delay_1 = round(10 + room_size * 0.4)
-        delay_2 = round(20 + room_size * 0.8)
-        retention = 0.1 + room_size * 0.003
-        hardness = 0.55 + wall_material * 0.0045
-        decay_1 = min(retention * hardness, 0.85)
-        decay_2 = decay_1 * 0.55
-        filters.append(
-            f"aecho=0.8:0.7:{delay_1}|{delay_2}:{decay_1:.4g}|{decay_2:.4g}"
-        )
     position = controls["position"]
     if position != 0:
         filters.append(f"stereotools=balance_out={position / 100:g}")
     return filters
+
+
+def _append_layer_filter(
+    filters: list[str],
+    *,
+    input_index: int,
+    label: str,
+    gain_db: float,
+    controls: Mapping[str, float],
+    duration: float,
+    delay_ms: int,
+    fade_in: float = 0.0,
+    fade_out: float = 0.0,
+) -> None:
+    base = [
+        f"[{input_index}:a]aresample={MIX_SAMPLE_RATE}",
+        "aformat=sample_fmts=fltp:channel_layouts=stereo",
+        f"volume={gain_db:g}dB",
+        *_direct_acoustic_filters(controls),
+        f"atrim=duration={duration:g}",
+    ]
+    room_size = controls["room_size"]
+    reverb_amount = controls["reverb_amount"]
+    if room_size > 0 and reverb_amount > 0:
+        dry_label = f"{label}dry"
+        wet_input_label = f"{label}wetinput"
+        wet_label = f"{label}wet"
+        direct_label = f"{label}direct"
+        filters.append(
+            ",".join(base) + f",asplit=2[{dry_label}][{wet_input_label}]"
+        )
+        mix = reverb_amount / 100.0
+        dry_gain = math.cos(mix * math.pi / 2.0)
+        wet_gain = math.sin(mix * math.pi / 2.0)
+        delay_1 = round(10 + room_size * 0.4)
+        delay_2 = round(20 + room_size * 0.8)
+        decay_1 = 0.1 + room_size * 0.003
+        decay_2 = decay_1 * 0.55
+        reflection_cutoff = 2500 + controls["wall_material"] * 95
+        filters.append(f"[{dry_label}]volume={dry_gain:.6g}[{direct_label}]")
+        filters.append(
+            f"[{wet_input_label}]aecho=0:1:{delay_1}|{delay_2}:"
+            f"{decay_1:.4g}|{decay_2:.4g},"
+            f"lowpass=f={reflection_cutoff:g},volume={wet_gain:.6g}[{wet_label}]"
+        )
+        chain = (
+            f"[{direct_label}][{wet_label}]"
+            "amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+            f"atrim=duration={duration:g}"
+        )
+    else:
+        chain = ",".join(base)
+    if fade_in > 0:
+        chain += f",afade=t=in:st=0:d={fade_in:g}"
+    if fade_out > 0:
+        chain += f",afade=t=out:st={duration - fade_out:g}:d={fade_out:g}"
+    chain += f",adelay={delay_ms}:all=1[{label}]"
+    filters.append(chain)
 
 
 def _sfx_inputs(
@@ -461,48 +512,45 @@ def build_shot_mix(
     for index, entry in enumerate(dialogue):
         delay_ms = round(float(entry["start_seconds"]) * 1_000)
         label = f"dialogue{index}"
-        chain = [
-            f"[{index}:a]aresample={MIX_SAMPLE_RATE}",
-            "aformat=sample_fmts=fltp:channel_layouts=stereo",
-            f"volume={float(entry['gain_db']):g}dB",
-            *_acoustic_filters(entry),
-            f"atrim=duration={float(entry['duration_seconds']):g}",
-            f"adelay={delay_ms}:all=1[{label}]",
-        ]
-        filters.append(",".join(chain))
+        _append_layer_filter(
+            filters,
+            input_index=index,
+            label=label,
+            gain_db=float(entry["gain_db"]),
+            controls=entry,
+            duration=float(entry["duration_seconds"]),
+            delay_ms=delay_ms,
+        )
         labels.append(f"[{label}]")
     if ambience_path is not None:
         ambience_index = len(dialogue)
-        chain = [
-            f"[{ambience_index}:a]aresample={MIX_SAMPLE_RATE}",
-            "aformat=sample_fmts=fltp:channel_layouts=stereo",
-            f"volume={ambience_gain:g}dB",
-            *_acoustic_filters(ambience_controls),
-            f"atrim=duration={ambience_end - ambience_start:g}",
-            f"adelay={round(ambience_start * 1_000)}:all=1[ambience]",
-        ]
-        filters.append(",".join(chain))
+        _append_layer_filter(
+            filters,
+            input_index=ambience_index,
+            label="ambience",
+            gain_db=ambience_gain,
+            controls=ambience_controls,
+            duration=ambience_end - ambience_start,
+            delay_ms=round(ambience_start * 1_000),
+        )
         labels.append("[ambience]")
     sfx_input_index = len(dialogue) + (1 if ambience_path is not None else 0)
     for index, entry in enumerate(sfx):
         label = f"sfx{index}"
         fade_in = float(entry["fade_in_seconds"])
         fade_out = float(entry["fade_out_seconds"])
-        chain_parts = [
-            f"[{sfx_input_index + index}:a]aresample={MIX_SAMPLE_RATE}",
-            "aformat=sample_fmts=fltp:channel_layouts=stereo",
-            f"volume={float(entry['gain_db']):g}dB",
-            *_acoustic_filters(entry),
-            f"atrim=duration={float(entry['duration_seconds']):g}",
-        ]
-        chain = ",".join(chain_parts)
-        if fade_in > 0:
-            chain += f",afade=t=in:st=0:d={fade_in:g}"
-        if fade_out > 0:
-            fade_start = float(entry["duration_seconds"]) - fade_out
-            chain += f",afade=t=out:st={fade_start:g}:d={fade_out:g}"
         delay_ms = round(float(entry["start_seconds"]) * 1_000)
-        filters.append(f"{chain},adelay={delay_ms}:all=1[{label}]")
+        _append_layer_filter(
+            filters,
+            input_index=sfx_input_index + index,
+            label=label,
+            gain_db=float(entry["gain_db"]),
+            controls=entry,
+            duration=float(entry["duration_seconds"]),
+            delay_ms=delay_ms,
+            fade_in=fade_in,
+            fade_out=fade_out,
+        )
         labels.append(f"[{label}]")
     if not labels:
         raise _failure(

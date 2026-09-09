@@ -64,6 +64,7 @@ class StoryboardReviewTests(unittest.TestCase):
                 "end_seconds": 1.4,
                 "gain_db": -3.0,
                 "room_size": 40.0,
+                "reverb_amount": 35.0,
                 "distance": 60.0,
                 "position": 50.0,
                 "wall_material": 75.0,
@@ -85,6 +86,7 @@ class StoryboardReviewTests(unittest.TestCase):
         shot = updated["shots"][0]
         self.assertEqual(shot["dialogue"][0]["end_seconds"], 1.4)
         self.assertEqual(shot["dialogue"][0]["position"], 50.0)
+        self.assertEqual(shot["dialogue"][0]["reverb_amount"], 35.0)
         self.assertEqual(shot["audio"]["ambience_gain_db"], -20.0)
         self.assertEqual(shot["audio"]["ambience_room_size"], 80.0)
         self.assertEqual(shot["audio"]["sfx"][0]["start_seconds"], 1.0)

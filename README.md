@@ -188,6 +188,7 @@ Postproduction audio supports one ambience bed plus reviewed, timed SFX:
         "end_seconds": 2.2,
         "gain_db": -8.0,
         "room_size": 35,
+        "reverb_amount": 45,
         "distance": 20,
         "position": -30,
         "wall_material": 70,
@@ -205,15 +206,21 @@ natural duration and any tail beyond the shot boundary is cropped. Explicit
 ends trim the source without stretching it. Fades must fit within the audible
 portion of the source.
 
-Dialogue and SFX entries also accept four optional acoustic controls. Ambience
+Dialogue and SFX entries also accept five optional acoustic controls. Ambience
 uses the same names with an `ambience_` prefix, such as
 `ambience_room_size`. Neutral defaults leave the source unchanged:
 
 - `room_size` (`0–100`): dry to large hall; controls reflection timing and tail.
+- `reverb_amount` (`0–100`): dry to fully wet; controls the balance between
+  direct sound and room reflections.
 - `distance` (`0–100`): close to far; rolls off highs and proximity bass.
 - `position` (`-100–100`): left to right stereo placement.
-- `wall_material` (`0–100`): soft to hard; controls reflection retention when
-  room size is above zero.
+- `wall_material` (`0–100`): soft to hard; controls high-frequency damping on
+  the reflected signal only.
+
+Room processing uses independent dry and reflected branches with an equal-power
+blend. Existing entries that have `room_size` but omit `reverb_amount` retain a
+compatibility value of `50`; new dry entries default to `0`.
 
 These reviewed values are included in mix fingerprints. Changing any control
 therefore rebuilds the mix and final clip deterministically.
@@ -306,7 +313,8 @@ python3 run_storyboard.py \
 ```
 
 The review deck provides individual players plus gain, start/end, room size,
-distance, position, and wall material controls for dialogue, ambience, and SFX.
+reverb amount, distance, position, and wall material controls for dialogue,
+ambience, and SFX.
 **Render mix** validates the edited values, rebuilds
 the existing FFmpeg mix and final clip, writes the accepted settings to the
 storyboard atomically, and reloads the video in place. The server binds only to
