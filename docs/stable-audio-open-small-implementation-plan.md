@@ -2,14 +2,26 @@
 
 ## Status
 
-Proposed. No model runtime, generated ambience, or storyboard schema changes
-have been implemented yet.
+Phase 0 stopped at the listening gate. The pinned experiment harness generated
+six technically valid fixed-seed candidates on MPS, but all were rejected as
+underwater mumbling or wind-like noise rather than usable shot-03 ambience. No
+production runtime or storyboard schema changes have been implemented.
 
-## Executive Decision
+A follow-up evaluation of Stable Audio 3 MLX `sm-sfx` passed for short,
+single-event Foley but remained unreliable for compound prompts and subtle
+continuous ambience. See
+[`experiments/stable-audio-3-mlx-phase0/REVIEW.md`](../experiments/stable-audio-3-mlx-phase0/REVIEW.md).
 
-Add local ambience and sound-effect generation with
-`stabilityai/stable-audio-open-small`, while retaining Pocket TTS Raven for
-character speech and FFmpeg for deterministic mixing.
+## Updated Decision
+
+Do not implement the planned `stable-audio-open-small` ambience provider.
+Retain Pocket TTS Raven for character speech and FFmpeg for deterministic
+mixing. Treat Stable Audio 3 MLX `sm-sfx` as a candidate source for isolated
+Foley only: generate one concrete event per request, apply a listening gate,
+trim the approved event, and layer it over a separate ambience source.
+
+The remainder of this document preserves the original implementation design as
+historical context; it is not approved for execution.
 
 The first production slice targets continuous ambience beds for 1-11 second
 shots. It uses the existing `Audio:` line in each video prompt as the canonical
@@ -431,19 +443,19 @@ than hiding a rewritten prompt in code.
 
 ### Phase 0: Reproducibility and listening proof
 
-- [ ] **T001 [Plan:0.1]** Record the model ID, immutable revision, license URL,
+- [x] **T001 [Plan:0.1]** Record the model ID, immutable revision, license URL,
   expected package versions, and disk estimate in
   `experiments/stable-audio-open-small-phase0/README.md`.
-- [ ] **T002 [Plan:0.2]** Build a disposable local harness under
+- [x] **T002 [Plan:0.2]** Build a disposable local harness under
   `experiments/stable-audio-open-small-phase0/` that generates 10-second shot-03
   candidates without changing production code.
-- [ ] **T003 [Plan:0.3]** Generate at least three fixed-seed candidates from the
+- [x] **T003 [Plan:0.3]** Generate at least three fixed-seed candidates from the
   literal and expanded shot-03 prompts and record load time, generation time,
   peak memory where practical, output format, and failures.
-- [ ] **T004 [Plan:0.4]** Perform a blinded listening review for prompt fidelity,
+- [x] **T004 [Plan:0.4]** Perform a blinded listening review for prompt fidelity,
   unwanted music/speech, continuity, edge artifacts, stereo quality, and
   suitability beneath dialogue.
-- [ ] **T005 [Plan:0.5]** Select and record the production seed/profile. Stop the
+- [x] **T005 [Plan:0.5]** Select and record the production seed/profile. Stop the
   implementation if no candidate provides an acceptable low-level ambience
   bed after mixing beneath dialogue.
 

@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 **/voices/.raven-cache/
 /experiments/raven-adapter-benchmark/
+/experiments/stable-audio-open-small-phase0/.venv/
+/experiments/stable-audio-open-small-phase0/workspace/
