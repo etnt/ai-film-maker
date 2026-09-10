@@ -89,6 +89,10 @@ class StoryboardMediaTests(unittest.TestCase):
         sidecar = json.loads(first.sidecar_path.read_text(encoding="utf-8"))
         self.assertEqual(sidecar["dialogue"][1]["start_seconds"], 1.0)
         self.assertIn("-filter_complex", sidecar["ffmpeg_argv"])
+        filter_graph = sidecar["ffmpeg_argv"][
+            sidecar["ffmpeg_argv"].index("-filter_complex") + 1
+        ]
+        self.assertIn("apad=whole_dur=2,atrim=duration=2[mix]", filter_graph)
 
     def test_mixes_timed_sfx_and_invalidates_changed_gain(self) -> None:
         sfx_path = self.base / "audio" / "sfx" / "chair-creak.wav"

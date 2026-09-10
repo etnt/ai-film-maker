@@ -561,7 +561,8 @@ def build_shot_mix(
     filters.append(
         "".join(labels)
         + f"amix=inputs={len(labels)}:duration=longest:dropout_transition=0:normalize=0,"
-        + f"alimiter=limit=0.95,apad,atrim=duration={duration:g}[mix]"
+        + f"alimiter=limit=0.95,apad=whole_dur={duration:g},"
+        + f"atrim=duration={duration:g}[mix]"
     )
 
     output.parent.mkdir(parents=True, exist_ok=True)
