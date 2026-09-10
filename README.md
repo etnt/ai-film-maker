@@ -225,6 +225,44 @@ compatibility value of `50`; new dry entries default to `0`.
 These reviewed values are included in mix fingerprints. Changing any control
 therefore rebuilds the mix and final clip deterministically.
 
+### Foley candidate generation
+
+Stable Audio 3 MLX candidate generation is an explicit, isolated workflow for
+Apple Silicon. Normal storyboard validation and mixing never load MLX or access
+the network. First inspect the host without downloading anything, then install
+the pinned runtime after reviewing and accepting the Stability AI Community
+License:
+
+```bash
+python3 tools/setup_stable_audio_3_mlx.py --validate-only
+python3 tools/setup_stable_audio_3_mlx.py --accept-model-terms
+python3 tools/setup_stable_audio_3_mlx.py --check-installation
+```
+
+The installer publishes a versioned runtime under the platform cache, pins the
+evaluated runtime and weight revisions, installs Python 3.11.5 with MLX 0.32.2,
+and downloads only `sm-sfx`, SAME-S, and T5Gemma weights. Hugging Face remains
+the canonical weight cache; the runtime uses validated symlinks rather than a
+second copy.
+
+Generate one literal sound event per candidate set:
+
+```bash
+python3 generate_foley.py \
+  --prompt "the creaking sound of a heavy person sitting in a leather armchair" \
+  --duration 5 \
+  --seed 4203 \
+  --candidates 3 \
+  --output-dir Project/audio/candidates/shot-10-armchair-creak
+```
+
+Candidate directories are ignored by Git. Each successful set contains raw
+44.1 kHz stereo PCM16 WAVs and `report.json` with fixed seeds, pinned model and
+runtime identity, settings, elapsed time, peak memory when available, media
+metadata, clipping measurements, and checksums. Publication is atomic: a failed
+or malformed generation leaves no partial candidate set. Generation never
+updates the storyboard or promotes an asset into a production mix.
+
 ### Voice and audio workflow
 
 ```bash

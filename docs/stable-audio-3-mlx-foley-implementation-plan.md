@@ -2,14 +2,15 @@
 
 ## Status
 
-In progress. Phase 0 model evaluation and Phase 1 approved-Foley mixing are
-complete. The schema, deterministic mixer, CLI, automated media coverage,
+In progress. Phase 0 model evaluation, Phase 1 approved-Foley mixing, and Phase
+2 isolated MLX setup and candidate generation are complete. The schema,
+deterministic mixer, CLI, automated media coverage,
 interactive review deck, and rendered shot-03 proof are implemented. The
 project owner completed the shot-03 listening pass and refined its layer timing,
 levels, and dialogue lip sync in the review deck. Stable Audio 3 MLX `sm-sfx`
 produced plausible short, single-event Foley but did not reliably produce
-compound scenes or subtle continuous ambience. Reusable candidate generation,
-provenance-based promotion, and wider storyboard rollout remain planned. See
+compound scenes or subtle continuous ambience. Provenance-based promotion and
+wider storyboard rollout remain planned. See
 [`stable-audio-3-mlx-evaluation.md`](stable-audio-3-mlx-evaluation.md).
 
 This plan supersedes the execution phases in
@@ -333,18 +334,31 @@ but it has not yet been rendered.
 
 ### Phase 2: Isolated MLX setup and generation
 
-- [ ] Implement an explicit setup command with platform, disk, dependency,
+- [x] Implement an explicit setup command with platform, disk, dependency,
   license, revision, model-access, and installation-manifest checks.
-- [ ] Install the pinned runtime outside the repository environment.
-- [ ] Download only the required `sm-sfx`, SAME-S, and T5Gemma weights.
-- [ ] Implement a structured worker or subprocess boundary for generation.
-- [ ] Implement `generate_foley.py` with fixed seeds, candidate reports, media
+- [x] Install the pinned runtime outside the repository environment.
+- [x] Download only the required `sm-sfx`, SAME-S, and T5Gemma weights.
+- [x] Implement a structured subprocess boundary for generation.
+- [x] Implement `generate_foley.py` with fixed seeds, candidate reports, media
   checks, clipping checks, atomic publication, and actionable failures.
-- [ ] Prove multiple serial requests without unnecessary model setup work.
+- [x] Prove multiple serial requests reuse one validated installation and
+  publish one all-or-nothing candidate set in automated runtime-boundary tests.
+- [x] Run an opt-in fixed-seed generation through the installed pinned runtime
+  and verify the resulting report and WAVs.
 
 Exit criteria: a clean machine can explicitly install the runtime and generate
 reproducible candidate sets, while normal storyboard commands remain independent
 of MLX and network access.
+
+Exit result: the versioned installation validates with Python 3.11.5, MLX
+0.32.2, and the four-file `sm-sfx`/SAME-S/T5Gemma bundle at the pinned model
+revision. A five-second seed-4203 armchair-creak proof produced valid stereo
+44.1 kHz PCM16 with zero clipped samples. Two serial door-latch candidates at
+seeds 5203 and 5204 completed in 2.86 and 1.32 seconds, respectively, with
+approximately 1.10 GB recorded peak RSS. Repeating the complete set produced
+identical WAV SHA-256 values (`0fa07fdef70fcf66f91859cd2eb5d7957df35caae3877a84de27129488152494`
+and `9cc0da602e08ddf568a7f82bc74f98eda2640f2ef6f452cc09d4f5e4342a7d3a`),
+confirming bit-for-bit fixed-seed reproducibility on the pinned installation.
 
 ### Phase 3: Review and promotion
 

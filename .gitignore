@@ -4,3 +4,4 @@ __pycache__/
 /experiments/raven-adapter-benchmark/
 /experiments/stable-audio-open-small-phase0/.venv/
 /experiments/stable-audio-open-small-phase0/workspace/
+**/audio/candidates/
