@@ -9,8 +9,9 @@ interactive review deck, and rendered shot-03 proof are implemented. The
 project owner completed the shot-03 listening pass and refined its layer timing,
 levels, and dialogue lip sync in the review deck. Stable Audio 3 MLX `sm-sfx`
 produced plausible short, single-event Foley but did not reliably produce
-compound scenes or subtle continuous ambience. Wider storyboard rollout
-remains planned. See
+compound scenes. Independently generated, narrowly scoped ambience layers are
+also usable when reviewed separately. Phase 4 rollout is now underway on shot
+01; wider storyboard coverage and production-mix integration remain open. See
 [`stable-audio-3-mlx-evaluation.md`](stable-audio-3-mlx-evaluation.md).
 
 This plan supersedes the execution phases in
@@ -42,14 +43,19 @@ atomically persists the accepted values in `storyboard.json`, and reloads the
 video in place for another review pass.
 
 The review server binds only to `127.0.0.1` and accepts constrained numeric
-patches for existing layer IDs. It cannot alter source paths, invoke model
-generation, or run arbitrary commands. Static `--create-deck` output remains a
-read-only artifact.
+patches for existing layer IDs. It also exposes allowlisted shot-level actions
+for voice generation, sound-candidate generation, candidate regeneration, and
+candidate approval. Prompts, model settings, seeds, candidate directories, and
+production target paths come from trusted storyboard data rather than browser
+input. Candidate approval accepts only a declared candidate filename, explicit
+trim bounds, and reviewer identity. It cannot run arbitrary commands. Static
+`--create-deck` output remains a read-only artifact.
 
 ## Non-goals
 
 - Generating a complete scene soundtrack from one prose prompt.
-- Using `sm-sfx` as the source of subtle continuous ambience beds.
+- Using one `sm-sfx` prompt as a compound or complete ambience bed; narrow,
+  independently reviewed ambience layers remain eligible.
 - Automatically splitting an `Audio:` paragraph into Foley events.
 - Automatically approving, trimming, ranking, or publishing generated audio.
 - Inferring precise event timing from video.
@@ -280,11 +286,14 @@ Revise the audio commands around the generation/approval boundary:
 - `--dry-run`: report dialogue generation/reuse and mix inputs/reuse, including
   every SFX placement and level.
 - `--shots`: constrain validation, dialogue, mixing, and muxing consistently.
-- `--review-deck`: serve the linked deck on localhost with editable mix controls
-  and an explicit save/remix action.
+- `--review-deck`: serve the linked deck on localhost with editable mix
+  controls, explicit save/remix actions, and trusted shot-level controls for
+  dialogue generation, sound-candidate generation, and candidate approval.
 
-Candidate generation and approval remain explicit commands rather than modes of
-the main storyboard runner in the first release.
+Candidate generation and approval remain explicit editorial actions. They are
+available through focused commands and through allowlisted actions in the
+token-protected review server; normal validation, mixing, and rendering never
+select or generate candidates implicitly.
 
 ## Implementation Phases
 
@@ -384,16 +393,44 @@ ignored; approved WAVs and sidecars are versionable production inputs when
 licensing permits. An end-to-end CLI proof promoted the real seed-4203 Phase 2
 candidate into a disposable two-second asset, verified its provenance, and
 confirmed `pcm_s16le`, 48 kHz, stereo output before removing the proof files.
+The shot review page now provides the same trusted approval path beside each
+candidate player. It also regenerates complete candidate sets with the next
+deterministic seed block, retains the current set if generation fails, and
+refreshes automatically after a successful action.
 
-### Phase 4: Storyboard rollout
+### Phase 4: Storyboard rollout (in progress)
 
-- [ ] Classify each storyboard `Audio:` cue as dialogue, ambience, discrete
+- [x] Classify each storyboard `Audio:` cue as dialogue, ambience, discrete
   Foley, music, or native video sound.
-- [ ] Split only discrete Foley into one-event generation prompts.
+- [x] Split eligible Foley and narrow ambience layers into independently
+  reviewable, single-layer generation prompts.
 - [ ] Generate and review candidates cue by cue.
 - [ ] Record approved files, timestamps, gain, and fades in `storyboard.json`.
 - [ ] Run audio-only and mix-only workflows across selected shots.
 - [ ] Review every final mix beneath dialogue before wider rollout.
+
+Current rollout checkpoint:
+
+- All 23 Deathworld shots now use deterministic postproduction audio: silent
+  raw visual clips under `clips/raw`, exact-duration mixes under
+  `audio/mixes`, and final muxes under `clips/final`.
+- The storyboard declares 67 independently reviewable `sound_requests` across
+  the full sequence. Spoken dialogue remains managed by the voice pipeline;
+  ambience, Foley, and the authored nonverbal chuckle remain separate review
+  decisions. No candidate is promoted automatically.
+- Shot 01 declares four trusted `sound_requests`: casino city hum, distant
+  traffic drones, ice shifting in a stein, and the service-tube chime.
+- All four requests have generated candidate sets and approved WAVs with
+  provenance sidecars.
+- All four approved assets now have explicit initial placement, gain, fades,
+  and acoustic settings in the production `audio.sfx` list. Shot-scoped audio
+  validation passes, and the first deterministic eight-second 48 kHz stereo
+  PCM16 mix and fingerprint sidecar have been built.
+- Shot 01 has a generated eight-second Hailuo raw clip and a verified final
+  mux containing one H.264 video stream and one AAC postproduction stream.
+  The initial timing and balance remain provisional until listening review is
+  signed off. Candidate generation, approval, placement, and mix review remain
+  open for shots 02–23.
 
 Exit criteria: selected shots rebuild deterministically from approved layers,
 and no generated candidate enters a production mix without recorded approval.

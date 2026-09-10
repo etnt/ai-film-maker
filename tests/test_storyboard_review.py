@@ -305,6 +305,73 @@ class StoryboardReviewTests(unittest.TestCase):
             server.start_action("render-clips", shot_id="missing-shot")
         server.server_close()
 
+    def test_studio_action_uses_trusted_video_model_profile(self) -> None:
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token",
+        )
+
+        with mock.patch(
+            "storyboard_review.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout="clip rendered"),
+        ) as run:
+            job = server.start_action(
+                "render-clips",
+                shot_id="shot-01",
+                video_model="kwaivgi/kling-v3.0-std",
+            )
+            self.assertTrue(completed.wait(1))
+
+        command = run.call_args.args[0]
+        self.assertEqual(job["video_model"], "kwaivgi/kling-v3.0-std")
+        self.assertIn("--video-model", command)
+        self.assertIn("kwaivgi/kling-v3.0-std", command)
+        self.assertIn("--video-resolution", command)
+        self.assertIn("720p", command)
+        with self.assertRaisesRegex(ReviewRequestError, "unsupported video model"):
+            server.start_action(
+                "render-clips", shot_id="shot-01", video_model="untrusted/model"
+            )
+        with self.assertRaisesRegex(ReviewRequestError, "only valid for render-clips"):
+            server.start_action(
+                "validate-audio", video_model="kwaivgi/kling-v3.0-std"
+            )
+        server.server_close()
+
+    def test_studio_action_passes_explicit_api_key_only_in_environment(self) -> None:
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token",
+            api_key="test-api-key",
+        )
+
+        with mock.patch(
+            "storyboard_review.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout="clip rendered"),
+        ) as run:
+            server.start_action("render-clips", shot_id="shot-01")
+            self.assertTrue(completed.wait(1))
+
+        command = run.call_args.args[0]
+        self.assertNotIn("test-api-key", command)
+        self.assertEqual(
+            run.call_args.kwargs["env"]["OPENROUTER_API_KEY"],
+            "test-api-key",
+        )
+        server.server_close()
+
     def test_studio_action_uses_only_declared_sound_request(self) -> None:
         completed = threading.Event()
         server = StoryboardReviewServer(
@@ -379,6 +446,13 @@ class StoryboardReviewTests(unittest.TestCase):
         self.assertEqual(approve.call_args.kwargs["candidate"], candidate.resolve())
         self.assertEqual(approve.call_args.kwargs["output"], target.resolve())
         self.assertEqual(approve.call_args.kwargs["reviewer"], "Test Reviewer")
+        updated = json.loads(self.storyboard_path.read_text(encoding="utf-8"))
+        promoted = updated["shots"][0]["audio"]["sfx"][-1]
+        self.assertEqual(promoted, {
+            "id": "service-chime",
+            "file": "Project/audio/sfx/shot-01-service-chime.wav",
+            "start_seconds": 0.0,
+        })
         with self.assertRaisesRegex(ReviewRequestError, "candidate filename"):
             server.start_action(
                 "approve-sound-candidate", shot_id="shot-01",

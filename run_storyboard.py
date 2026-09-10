@@ -213,6 +213,10 @@ shotActionButtons.forEach((button) => button.addEventListener('click', async () 
         shot_id: shotId,
         ...(button.dataset.soundId ? {{sound_id: button.dataset.soundId}} : {{}}),
     }};
+    if (button.dataset.action === 'render-clips') {{
+        payload.video_model = button.closest('.video-render-control')
+            .querySelector('.video-model-select').value;
+    }}
     if (button.dataset.action === 'approve-sound-candidate') {{
         const candidate = button.closest('.sound-candidate');
         const request = button.closest('.sound-request');
@@ -299,6 +303,9 @@ if (renderMixButton) renderMixButton.addEventListener('click', async () => {{
         const video = document.querySelector('#final-video');
         if (video && result.final_url) {{
             video.src = `${{result.final_url}}?review=${{Date.now()}}`;
+            video.muted = false;
+            video.removeAttribute('muted');
+            video.classList.remove('raw-video');
             video.load();
         }}
         status.textContent = 'Rendered and saved.';
@@ -374,12 +381,20 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
     final = (base / final_value).resolve() if isinstance(final_value, str) else None
     mix_ready = bool(mix and mix.is_file())
     final_ready = bool(final and final.is_file())
-    raw_video_ready = _deck_file_ready(
-        base, shot.get("video", {}).get("output_file")
+    raw_video_value = shot.get("video", {}).get("output_file")
+    raw_video = (
+        (base / raw_video_value).resolve()
+        if isinstance(raw_video_value, str) else None
     )
+    raw_video_ready = bool(raw_video and raw_video.is_file())
     mix_player = (f'<audio controls preload="metadata" '
                   f'src="{deck_asset_url(mix, deck_dir)}"></audio>'
                   if mix_ready and mix is not None else "")
+    raw_video_player = (
+        f'<video id="final-video" class="raw-video" controls muted preload="metadata" '
+        f'src="{deck_asset_url(raw_video, deck_dir)}"></video>'
+        if raw_video_ready and not final_ready and raw_video is not None else ""
+    )
     final_player = (
         f'<video id="final-video" controls preload="metadata" '
         f'src="{deck_asset_url(final, deck_dir)}"></video>'
@@ -404,15 +419,16 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
         f'{html.escape(render_status)}</span></div>'
         if review_token is not None else ""
     )
-    if not lines and not mix_ready and not final_ready:
+    if not lines and not mix_ready and not final_ready and not raw_video_ready:
         return ""
     return (
         '<section class="audio-review"><h2>Dialogue &amp; audio</h2>'
         f'<ul>{"".join(lines)}</ul>'
         '<div class="media-status">'
+        f'<span>Raw clip {"ready" if raw_video_ready else "missing"}</span>'
         f'<span>Mix {"ready" if mix_ready else "missing"}</span>'
         f'<span>Final clip {"ready" if final_ready else "missing"}</span>'
-        f'</div>{mix_player}{review_controls}{final_player}</section>'
+        f'</div>{mix_player}{review_controls}{final_player or raw_video_player}</section>'
     )
 
 
@@ -590,7 +606,22 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
     if int(state["dialogue_ready"]) < int(state["dialogue_total"]):
         button("generate-dialogue", "Generate voice")
     if not state["clip"] and shot.get("video", {}).get("output_file"):
-        button("render-clips", "Render video", confirm=True)
+        configured_model = shot.get("video", {}).get("model")
+        video_models = (
+            ("minimax/hailuo-3", "Hailuo 3"),
+            ("kwaivgi/kling-v3.0-std", "Kling 3.0 Standard"),
+        )
+        options = "".join(
+            f'<option value="{html.escape(model, quote=True)}"'
+            f'{" selected" if model == configured_model else ""}>'
+            f'{html.escape(label)} ({html.escape(model)})</option>'
+            for model, label in video_models
+        )
+        actions.append(
+            '<div class="video-render-control"><label>Video model '
+            f'<select class="video-model-select">{options}</select></label>'
+            f'{button_markup("render-clips", "Render video", confirm=True)}</div>'
+        )
     if not state["mix"] and audio.get("mix_file"):
         button(
             "build-mixes", "Build audio mix",
@@ -1202,6 +1233,9 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         .shot-actions h2 {{ margin: 0; color: #e8f1ff; font: 600 1.05rem Georgia, serif; text-transform: none; }}
         .shot-actions p {{ margin: 5px 0 0; color: #7fa5c1; font-size: 0.78rem; }}
         .shot-action-buttons {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+        .video-render-control {{ display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }}
+        .video-render-control label {{ display: grid; gap: 5px; color: #9fb1c6; font-size: .78rem; }}
+        .video-model-select {{ min-height: 38px; padding: 7px 9px; color: #eef6ff; background: #06111e; border: 1px solid #45617f; }}
         .sound-requests {{ grid-column: 1 / -1; }}
         .sound-requests h3 {{ margin: 0 0 4px; font-size: 1rem; }}
         .sound-requests > p {{ margin: 0 0 12px; color: #9fb1c6; }}
@@ -1224,6 +1258,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         .shot-action-button, #shot-action-refresh {{ min-height: 38px; padding: 8px 12px; color: #04111e; font-weight: 800; background: #69d0e6; border: 0; cursor: pointer; }}
         .shot-action-button:disabled {{ cursor: wait; opacity: 0.55; }}
         .shot-action-status {{ color: #7fa5c1; font-size: 0.78rem; }}
+        .shot-action-status.running {{ color: #f2c94c; font-size: 1rem; font-weight: 700; }}
         .shot-action-status.succeeded {{ color: #7dd9a5; }} .shot-action-status.failed {{ color: #ff9a92; }}
         #shot-action-output {{ max-height: 140px; margin: 0; overflow: auto; border-left-color: #315b7c; font-size: 0.7rem; }}
         @media (max-width: 850px) {{
@@ -1840,6 +1875,7 @@ def main(argv: list[str] | None = None) -> None:
             render_deck=create_deck,
             port=args.review_port,
             open_browser=not args.no_open_browser,
+            api_key=api_key,
         )
         return
 

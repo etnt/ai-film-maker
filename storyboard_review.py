@@ -48,6 +48,10 @@ STUDIO_ACTION_FLAGS = {
     "build-finals": "--mix-audio",
     "generate-sound-candidates": "--generate-sound-candidates",
 }
+VIDEO_RENDER_PROFILES = {
+    "minimax/hailuo-3": "2K",
+    "kwaivgi/kling-v3.0-std": "720p",
+}
 PATCH_FIELDS = frozenset({
     "start_seconds",
     "end_seconds",
@@ -211,18 +215,46 @@ def atomic_write_storyboard(path: Path, storyboard: Mapping[str, Any]) -> None:
         raise
 
 
+def promote_sound_request(storyboard: dict[str, Any], shot_id: str,
+                          sound_id: str) -> bool:
+    shot = next(
+        (item for item in storyboard.get("shots", []) if item.get("id") == shot_id),
+        None,
+    )
+    if shot is None:
+        raise ReviewRequestError(f"unknown shot id: {shot_id}")
+    request = next(
+        (item for item in shot.get("sound_requests", [])
+         if item.get("id") == sound_id),
+        None,
+    )
+    if request is None or not isinstance(request.get("target_file"), str):
+        raise ReviewRequestError(f"unknown sound request id for {shot_id}: {sound_id}")
+    layers = shot.setdefault("audio", {}).setdefault("sfx", [])
+    if any(item.get("id") == sound_id for item in layers):
+        return False
+    layers.append({
+        "id": sound_id,
+        "file": request["target_file"],
+        "start_seconds": 0.0,
+    })
+    return True
+
+
 class StoryboardReviewServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int], *, storyboard_path: Path,
                  base: Path, deck_dir: Path, selected: set[str] | None,
-                 render_deck: Callable[..., None], token: str):
+                 render_deck: Callable[..., None], token: str,
+                 api_key: str | None = None):
         self.storyboard_path = storyboard_path
         self.base = base
         self.deck_dir = deck_dir
         self.selected = selected
         self.render_deck = render_deck
         self.review_token = token
+        self.api_key = api_key
         self.render_lock = threading.Lock()
         self.action_lock = threading.Lock()
         self.action_job: dict[str, Any] | None = None
@@ -239,10 +271,18 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                      sound_id: str | None = None,
                      candidate_file: str | None = None,
                      trim_start: object = None, trim_end: object = None,
-                     reviewer: str | None = None) -> dict[str, Any]:
+                     reviewer: str | None = None,
+                     video_model: str | None = None) -> dict[str, Any]:
         flag = STUDIO_ACTION_FLAGS.get(action)
         if flag is None and action != "approve-sound-candidate":
             raise ReviewRequestError(f"unknown studio action: {action}")
+        if video_model is not None:
+            if action != "render-clips":
+                raise ReviewRequestError(
+                    "video_model is only valid for render-clips"
+                )
+            if video_model not in VIDEO_RENDER_PROFILES:
+                raise ReviewRequestError(f"unsupported video model: {video_model}")
         storyboard = None
         approval: tuple[Path, Path, float, float, str] | None = None
         if shot_id is not None:
@@ -328,20 +368,25 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 "shot_id": shot_id,
                 "sound_id": sound_id,
                 "candidate_file": candidate_file,
+                "video_model": video_model,
                 "status": "running",
                 "output": "",
             }
             job = dict(self.action_job)
         threading.Thread(
             target=self._run_action,
-            args=(job["id"], action, flag, shot_id, sound_id, approval),
+            args=(
+                job["id"], action, flag, shot_id, sound_id, approval,
+                video_model,
+            ),
             daemon=True,
         ).start()
         return job
 
     def _run_action(self, job_id: str, action: str, flag: str | None,
                     shot_id: str | None, sound_id: str | None,
-                    approval: tuple[Path, Path, float, float, str] | None) -> None:
+                    approval: tuple[Path, Path, float, float, str] | None,
+                    video_model: str | None) -> None:
         if action == "approve-sound-candidate":
             assert approval is not None
             candidate, output_path, trim_start, trim_end, reviewer = approval
@@ -359,6 +404,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     storyboard = json.loads(
                         self.storyboard_path.read_text(encoding="utf-8")
                     )
+                    if promote_sound_request(storyboard, shot_id, sound_id):
+                        atomic_write_storyboard(self.storyboard_path, storyboard)
                     self.render_deck(
                         storyboard, self.base, self.deck_dir, self.selected,
                         review_token=self.review_token,
@@ -382,14 +429,24 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         ]
         if sound_id is not None:
             command.append(sound_id)
+        if video_model is not None:
+            command.extend((
+                "--video-model", video_model,
+                "--video-resolution", VIDEO_RENDER_PROFILES[video_model],
+            ))
         if shot_id is not None:
             command.extend(("--shots", shot_id))
         elif self.selected:
             command.extend(("--shots", ",".join(sorted(self.selected))))
         try:
+            environment = None
+            if self.api_key:
+                environment = dict(os.environ)
+                environment["OPENROUTER_API_KEY"] = self.api_key
             result = subprocess.run(
                 command,
                 cwd=self.base,
+                env=environment,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -478,7 +535,7 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                 if not isinstance(payload, dict) \
                         or not {"action"} <= set(payload) <= {
                             "action", "shot_id", "sound_id", "candidate_file",
-                            "trim_start", "trim_end", "reviewer"
+                            "trim_start", "trim_end", "reviewer", "video_model"
                         } \
                         or not isinstance(payload["action"], str) \
                         or ("shot_id" in payload
@@ -488,7 +545,9 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                         or ("candidate_file" in payload
                             and not isinstance(payload["candidate_file"], str)) \
                         or ("reviewer" in payload
-                            and not isinstance(payload["reviewer"], str)):
+                            and not isinstance(payload["reviewer"], str)) \
+                        or ("video_model" in payload
+                            and not isinstance(payload["video_model"], str)):
                     raise ReviewRequestError(
                         "request must contain a string action and optional "
                         "shot_id and sound_id"
@@ -501,6 +560,7 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                     trim_start=payload.get("trim_start"),
                     trim_end=payload.get("trim_end"),
                     reviewer=payload.get("reviewer"),
+                    video_model=payload.get("video_model"),
                 )
                 self._json(HTTPStatus.ACCEPTED, job)
             except (ReviewRequestError, json.JSONDecodeError) as exc:
@@ -559,7 +619,8 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
 
 def serve_review_deck(*, storyboard_path: Path, base: Path, deck_dir: Path,
                       selected: set[str] | None, render_deck: Callable[..., None],
-                      port: int, open_browser: bool = True) -> None:
+                      port: int, open_browser: bool = True,
+                      api_key: str | None = None) -> None:
     token = secrets.token_urlsafe(24)
     storyboard = json.loads(storyboard_path.read_text(encoding="utf-8"))
     render_deck(
@@ -574,6 +635,7 @@ def serve_review_deck(*, storyboard_path: Path, base: Path, deck_dir: Path,
         selected=selected,
         render_deck=render_deck,
         token=token,
+        api_key=api_key,
     )
     url = f"http://127.0.0.1:{server.server_port}/{urllib.parse.quote(relative_page, safe='/')}"
     print(f"Review deck: {url}", flush=True)

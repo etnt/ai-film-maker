@@ -66,16 +66,23 @@ class StoryboardMediaTests(unittest.TestCase):
             output.setframerate(sample_rate)
             output.writeframes(struct.pack(f"<{frames}h", *samples))
 
-    def _write_video(self, path: Path, duration: float = 2) -> None:
+    def _write_video(self, path: Path, duration: float = 2, *, audio: bool = False) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [
-                "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                f"color=c=black:s=320x180:r=24:d={duration:g}", "-an",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", str(path),
-            ],
-            check=True,
-        )
+        command = [
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+            f"color=c=black:s=320x180:r=24:d={duration:g}",
+        ]
+        if audio:
+            command.extend((
+                "-f", "lavfi", "-i", f"sine=frequency=220:duration={duration:g}",
+                "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac",
+            ))
+        else:
+            command.append("-an")
+        command.extend((
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", str(path),
+        ))
+        subprocess.run(command, check=True)
 
     def test_builds_exact_duration_mix_and_reuses_sidecar(self) -> None:
         first = build_shot_mix(self.shot, self.base)
@@ -321,6 +328,22 @@ class StoryboardMediaTests(unittest.TestCase):
         self.assertEqual(probe.video_streams, 1)
         self.assertEqual(probe.audio_streams, 1)
         self.assertAlmostEqual(probe.duration_seconds, 2.0, delta=0.08)
+
+    def test_replaces_raw_provider_audio_with_postproduction_mix(self) -> None:
+        mix = build_shot_mix(self.shot, self.base)
+        raw_video = self.base / self.shot["video"]["output_file"]
+        self._write_video(raw_video, audio=True)
+
+        result = mux_shot_video(self.shot, self.base, mix.output_path)
+
+        probe = probe_media(result.output_path)
+        sidecar = json.loads(result.sidecar_path.read_text(encoding="utf-8"))
+        self.assertEqual(probe.video_streams, 1)
+        self.assertEqual(probe.audio_streams, 1)
+        self.assertEqual(sidecar["raw_video_audio_streams"], 1)
+        self.assertEqual(sidecar["mux_policy_version"], 2)
+        self.assertEqual(sidecar["ffmpeg_argv"].count("0:v:0"), 1)
+        self.assertNotIn("0:a:0", sidecar["ffmpeg_argv"])
 
     def test_rejects_raw_video_with_wrong_duration(self) -> None:
         mix = build_shot_mix(self.shot, self.base)

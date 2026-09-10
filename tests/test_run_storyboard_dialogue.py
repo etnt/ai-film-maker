@@ -340,6 +340,33 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertLess(media_start, audio_start)
         self.assertLess(media_end, article_start)
 
+    def test_deck_shows_raw_video_below_start_image_until_final_exists(self) -> None:
+        image = self.project / "images" / "shot-01.png"
+        image.parent.mkdir()
+        image.write_bytes(b"image")
+        self.storyboard["shots"][0]["start_image"] = {
+            "output_file": "Project/images/shot-01.png"
+        }
+        self.storyboard["shots"][0]["title"] = "First shot"
+        raw_video = self.project / "clips" / "raw" / "shot-01.mp4"
+        raw_video.parent.mkdir(parents=True)
+        raw_video.write_bytes(b"raw video")
+
+        deck = self.project / "deck"
+        run_storyboard.create_deck(
+            self.storyboard, self.base.resolve(), deck, None,
+            review_token="test-token",
+        )
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+
+        self.assertIn('id="final-video" class="raw-video" controls muted', page)
+        self.assertIn('src="../clips/raw/shot-01.mp4"', page)
+        self.assertIn("Start frame for First shot", page)
+        self.assertLess(page.index("Start frame for First shot"), page.index('class="raw-video"'))
+        self.assertLess(page.index('<section class="audio-review">'), page.index('class="raw-video"'))
+        self.assertIn("video.muted = false", page)
+        self.assertIn("video.removeAttribute('muted')", page)
+
     def test_deck_starts_with_missing_production_assets(self) -> None:
         self.storyboard["project"].update({
             "title": "Studio Test",
@@ -364,6 +391,7 @@ class RunStoryboardDialogueTests(unittest.TestCase):
 
     def test_review_shot_offers_only_missing_asset_actions(self) -> None:
         self.storyboard["shots"][0]["title"] = "First shot"
+        self.storyboard["shots"][0]["video"]["model"] = "minimax/hailuo-3"
         self.storyboard["shots"][0]["start_image"] = {
             "output_file": "Project/images/shot-01.png"
         }
@@ -378,6 +406,13 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn("Missing assets", page)
         self.assertIn('data-action="generate-dialogue"', page)
         self.assertIn('data-action="render-clips" data-confirm="true"', page)
+        self.assertIn('<option value="minimax/hailuo-3" selected>', page)
+        self.assertIn('<option value="kwaivgi/kling-v3.0-std">', page)
+        self.assertIn("payload.video_model", page)
+        self.assertIn(
+            ".shot-action-status.running { color: #f2c94c; font-size: 1rem; font-weight: 700; }",
+            page,
+        )
         self.assertIn('data-action="build-mixes" data-confirm="false" data-blocked="true" disabled', page)
         self.assertIn('data-action="build-finals" data-confirm="false" data-blocked="true" disabled', page)
         self.assertIn('id="render-mix" type="button" disabled', page)

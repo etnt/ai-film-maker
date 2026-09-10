@@ -629,11 +629,13 @@ def mux_shot_video(
         missing = raw_video if not raw_video.is_file() else mix_path
         raise _failure(AudioErrorCode.SYNTHESIS_FAILURE, str(missing), "media input does not exist")
     duration = _shot_duration(shot)
-    if not _probe_matches(raw_video, duration, audio=0, video=1, tolerance=0.1):
+    raw_probe = probe_media(raw_video)
+    if raw_probe.video_streams != 1 \
+            or abs(raw_probe.duration_seconds - duration) > 0.1:
         raise _failure(
             AudioErrorCode.OUTPUT_TOO_LONG,
             str(raw_video),
-            "raw clip must contain one video stream, no audio stream, and the shot duration",
+            "raw clip must contain one video stream with the shot duration",
         )
     if not _probe_matches(mix_path, duration, audio=1, video=0, tolerance=0.03):
         raise _failure(
@@ -644,10 +646,11 @@ def mux_shot_video(
     sidecar = output.with_suffix(".json")
     inputs = {
         "schema_version": MIX_SIDECAR_SCHEMA_VERSION,
-        "mux_policy_version": 1,
+        "mux_policy_version": 2,
         "shot_id": shot_id,
         "duration_seconds": duration,
         "raw_video_sha256": sha256_file(raw_video),
+        "raw_video_audio_streams": raw_probe.audio_streams,
         "mix_sha256": sha256_file(mix_path),
     }
     fingerprint = canonical_synthesis_fingerprint(inputs)
