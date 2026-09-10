@@ -6,6 +6,7 @@ import copy
 import json
 import math
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -17,6 +18,11 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from foley_approval import (
+    FoleyApprovalError,
+    approve_candidate,
+    candidate_duration,
+)
 from storyboard_audio import (
     ACOUSTIC_CONTROL_RANGES,
     MAX_MIX_GAIN_DB,
@@ -25,6 +31,11 @@ from storyboard_audio import (
     validate_storyboard_audio,
 )
 from storyboard_media import build_shot_mix, mux_shot_video
+from storyboard_sound import (
+    SUPPORTED_CANDIDATE_PROVIDER,
+    SoundRequestError,
+    sound_requests_for_shot,
+)
 
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_ACTION_OUTPUT = 64 * 1024
@@ -35,6 +46,7 @@ STUDIO_ACTION_FLAGS = {
     "render-clips": "--clips-only",
     "build-mixes": "--audio-only",
     "build-finals": "--mix-audio",
+    "generate-sound-candidates": "--generate-sound-candidates",
 }
 PATCH_FIELDS = frozenset({
     "start_seconds",
@@ -223,28 +235,144 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         with self.action_lock:
             return dict(self.action_job or {"status": "idle"})
 
-    def start_action(self, action: str) -> dict[str, Any]:
+    def start_action(self, action: str, *, shot_id: str | None = None,
+                     sound_id: str | None = None,
+                     candidate_file: str | None = None,
+                     trim_start: object = None, trim_end: object = None,
+                     reviewer: str | None = None) -> dict[str, Any]:
         flag = STUDIO_ACTION_FLAGS.get(action)
-        if flag is None:
+        if flag is None and action != "approve-sound-candidate":
             raise ReviewRequestError(f"unknown studio action: {action}")
+        storyboard = None
+        approval: tuple[Path, Path, float, float, str] | None = None
+        if shot_id is not None:
+            if not isinstance(shot_id, str) or not shot_id:
+                raise ReviewRequestError("shot_id must be a non-empty string")
+            try:
+                storyboard = json.loads(self.storyboard_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ReviewRequestError(f"could not read storyboard: {exc}") from exc
+            valid_shots = {
+                shot.get("id") for shot in storyboard.get("shots", [])
+                if isinstance(shot, dict)
+            }
+            if shot_id not in valid_shots or (
+                self.selected is not None and shot_id not in self.selected
+            ):
+                raise ReviewRequestError(f"unknown shot id: {shot_id}")
+        if action in {"generate-sound-candidates", "approve-sound-candidate"}:
+            if shot_id is None or not isinstance(sound_id, str) or not sound_id:
+                raise ReviewRequestError(
+                    f"{action} requires shot_id and sound_id"
+                )
+            try:
+                requests = sound_requests_for_shot(
+                    storyboard,
+                    shot_id,
+                    base=self.base,
+                    project_dir=self.storyboard_path.parent,
+                )
+            except SoundRequestError as exc:
+                raise ReviewRequestError(str(exc)) from exc
+            request = next(
+                (item for item in requests if item.request_id == sound_id), None
+            )
+            if request is None:
+                raise ReviewRequestError(
+                    f"unknown sound request id for {shot_id}: {sound_id}"
+                )
+            if request.provider != SUPPORTED_CANDIDATE_PROVIDER:
+                raise ReviewRequestError(
+                    f"{sound_id} has no automatic candidate generator configured"
+                )
+            if action == "generate-sound-candidates" and any(
+                    value is not None for value in (
+                        candidate_file, trim_start, trim_end, reviewer
+                    )):
+                raise ReviewRequestError(
+                    "candidate approval fields require approve-sound-candidate"
+                )
+            if action == "approve-sound-candidate":
+                if not isinstance(candidate_file, str) \
+                        or Path(candidate_file).name != candidate_file \
+                        or not re.fullmatch(r"candidate-[0-9]{2}\.wav", candidate_file):
+                    raise ReviewRequestError("candidate filename is invalid")
+                if request.output_dir is None:
+                    raise ReviewRequestError(f"{sound_id} has no candidate directory")
+                candidate = (request.output_dir / candidate_file).resolve()
+                try:
+                    duration = candidate_duration(candidate)
+                except FoleyApprovalError as exc:
+                    raise ReviewRequestError(str(exc)) from exc
+                start = _number(trim_start, "trim_start", 0.0, duration)
+                end = _number(trim_end, "trim_end", 0.0, duration)
+                if end <= start:
+                    raise ReviewRequestError("trim_end must be greater than trim_start")
+                if not isinstance(reviewer, str) or not reviewer.strip() \
+                        or "\n" in reviewer or len(reviewer.strip()) > 100:
+                    raise ReviewRequestError(
+                        "reviewer must be one non-empty line of at most 100 characters"
+                    )
+                approval = (candidate, request.target_file, start, end, reviewer.strip())
+        elif any(value is not None for value in (
+                sound_id, candidate_file, trim_start, trim_end, reviewer)):
+            raise ReviewRequestError(
+                "sound candidate fields require a sound candidate action"
+            )
         with self.action_lock:
             if self.action_job and self.action_job.get("status") == "running":
                 raise ReviewRequestError("another studio action is already running")
             self.action_job = {
                 "id": secrets.token_urlsafe(8),
                 "action": action,
+                "shot_id": shot_id,
+                "sound_id": sound_id,
+                "candidate_file": candidate_file,
                 "status": "running",
                 "output": "",
             }
             job = dict(self.action_job)
         threading.Thread(
             target=self._run_action,
-            args=(job["id"], action, flag),
+            args=(job["id"], action, flag, shot_id, sound_id, approval),
             daemon=True,
         ).start()
         return job
 
-    def _run_action(self, job_id: str, action: str, flag: str) -> None:
+    def _run_action(self, job_id: str, action: str, flag: str | None,
+                    shot_id: str | None, sound_id: str | None,
+                    approval: tuple[Path, Path, float, float, str] | None) -> None:
+        if action == "approve-sound-candidate":
+            assert approval is not None
+            candidate, output_path, trim_start, trim_end, reviewer = approval
+            try:
+                sidecar = approve_candidate(
+                    candidate=candidate,
+                    output=output_path,
+                    trim_start=trim_start,
+                    trim_end=trim_end,
+                    reviewer=reviewer,
+                )
+                output = f"Approved sound published: {output_path}\nProvenance: {sidecar}"
+                status = "succeeded"
+                with self.render_lock:
+                    storyboard = json.loads(
+                        self.storyboard_path.read_text(encoding="utf-8")
+                    )
+                    self.render_deck(
+                        storyboard, self.base, self.deck_dir, self.selected,
+                        review_token=self.review_token,
+                    )
+            except Exception as exc:
+                output = str(exc)
+                status = "failed"
+            with self.action_lock:
+                if self.action_job and self.action_job.get("id") == job_id:
+                    self.action_job.update({
+                        "action": action, "status": status, "output": output,
+                    })
+            return
+        assert flag is not None
         command = [
             sys.executable,
             str(Path(__file__).resolve().with_name("run_storyboard.py")),
@@ -252,7 +380,11 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             "--base-dir", str(self.base),
             flag,
         ]
-        if self.selected:
+        if sound_id is not None:
+            command.append(sound_id)
+        if shot_id is not None:
+            command.extend(("--shots", shot_id))
+        elif self.selected:
             command.extend(("--shots", ",".join(sorted(self.selected))))
         try:
             result = subprocess.run(
@@ -291,6 +423,12 @@ class StoryboardReviewServer(ThreadingHTTPServer):
 
 class ReviewRequestHandler(SimpleHTTPRequestHandler):
     server: StoryboardReviewServer
+
+    def end_headers(self) -> None:
+        path = urllib.parse.urlparse(self.path).path
+        if path.endswith(".html") or path.endswith("/"):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
 
     def copyfile(self, source: Any, outputfile: Any) -> None:
         try:
@@ -337,12 +475,33 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                 return
             try:
                 payload = json.loads(self.rfile.read(length))
-                if not isinstance(payload, dict) or set(payload) != {"action"} \
-                        or not isinstance(payload["action"], str):
+                if not isinstance(payload, dict) \
+                        or not {"action"} <= set(payload) <= {
+                            "action", "shot_id", "sound_id", "candidate_file",
+                            "trim_start", "trim_end", "reviewer"
+                        } \
+                        or not isinstance(payload["action"], str) \
+                        or ("shot_id" in payload
+                            and not isinstance(payload["shot_id"], str)) \
+                        or ("sound_id" in payload
+                            and not isinstance(payload["sound_id"], str)) \
+                        or ("candidate_file" in payload
+                            and not isinstance(payload["candidate_file"], str)) \
+                        or ("reviewer" in payload
+                            and not isinstance(payload["reviewer"], str)):
                     raise ReviewRequestError(
-                        "request must contain exactly one string action"
+                        "request must contain a string action and optional "
+                        "shot_id and sound_id"
                     )
-                job = self.server.start_action(payload["action"])
+                job = self.server.start_action(
+                    payload["action"],
+                    shot_id=payload.get("shot_id"),
+                    sound_id=payload.get("sound_id"),
+                    candidate_file=payload.get("candidate_file"),
+                    trim_start=payload.get("trim_start"),
+                    trim_end=payload.get("trim_end"),
+                    reviewer=payload.get("reviewer"),
+                )
                 self._json(HTTPStatus.ACCEPTED, job)
             except (ReviewRequestError, json.JSONDecodeError) as exc:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

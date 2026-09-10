@@ -21,6 +21,17 @@ against the intended picture and dialogue. Approve only when all checks pass:
 Reject ambiguous candidates. Generate a new fixed-seed set instead of repairing
 a semantically wrong event with processing.
 
+When the token-protected review server is running, the shot page provides the
+same gate directly: listen to each candidate, enter explicit trim bounds and
+the reviewer name, then select **Approve**. The server accepts only a candidate
+filename listed by the request's report and always publishes to the trusted
+storyboard `target_file`.
+
+Select **Generate new candidates** when the set fails review. Regeneration uses
+the next seed block recorded after the current report and atomically swaps the
+directory only after the replacement report and all candidates are complete.
+The current set survives any generation or publication failure.
+
 ## Promote A Candidate
 
 Keep the candidate beside its generated `report.json`; approval requires both.

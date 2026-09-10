@@ -2,17 +2,20 @@
 
 ## Decision
 
-Stable Audio 3 MLX `sm-sfx` is approved as a candidate source for short,
-isolated Foley cues. It is not approved as a scene-level ambience generator or
-for prompts containing multiple ordered events.
+Stable Audio 3 MLX `sm-sfx` is approved as a candidate source for isolated,
+independently reviewed sound layers. It is not approved as a scene-level sound
+designer or for prompts containing multiple ordered events.
 
-Generate one concrete sound per request, review it by ear, trim the useful
-event, and mix it over a separately sourced ambience bed. Do not publish model
-output automatically: valid media, fast inference, and low clipping do not
-establish prompt fidelity.
+Generate one concrete sound per request, review it by ear, and mix only accepted
+layers. This includes Foley events and narrowly described ambience components,
+such as one city hum or electrical buzz. Do not publish model output
+automatically: valid media, fast inference, and low clipping do not establish
+prompt fidelity.
 
-This is a qualified pass for isolated Foley generation, not a pass for the
-original shot-03 apartment ambience use case.
+This is not a pass for the original compound shot-03 apartment prompt. Later
+production split that prompt into low city hum, carpet-muffled movement, and
+soft lamp buzz; those separately generated layers were used in shot 03, and the
+project owner approved the final balance and dialogue lip sync.
 
 ## Evaluation scope
 
@@ -143,21 +146,23 @@ review.
 
 ## Production guidance
 
-- Request one recognizable Foley event at a time.
+- Request one independently reviewable sound layer at a time.
 - Prefer literal descriptions of the physical source and action.
 - Keep transient-event generations short, starting with five seconds.
 - Do not ask the model to place several events in temporal order.
-- Do not rely on it for subtle continuous room tone or ambience beds.
+- Treat continuous layers as candidates, not dependable prompt-faithful output.
 - Inspect format, duration, peak level, and clipping before listening.
 - Review every cue for recognizability, unwanted voices or music, repetition,
   distortion, and suitability beneath dialogue.
 - Trim accepted events and place them explicitly on the storyboard audio
   timeline.
-- Source or construct the continuous ambience layer independently.
+- Build scene ambience from separately reviewed layers rather than one compound
+  generation.
 
 ## Relationship to the original plan
 
 The earlier Stable Audio Open Small evaluation remains a failed ambience gate.
 No `stable-audio-open-small` production provider or storyboard schema changes
-should be implemented from that plan. Stable Audio 3 MLX supports a narrower
-future capability: independently generated and reviewed Foley cues.
+should be implemented from that plan. Stable Audio 3 MLX supports the narrower
+capability demonstrated in shot 03: independently generated and reviewed sound
+layers, not complete scene soundscapes.

@@ -58,6 +58,11 @@ from storyboard_audio import (
 )
 from storyboard_media import build_shot_mix, mux_shot_video
 from storyboard_review import serve_review_deck
+from storyboard_sound import (
+    SoundRequestError,
+    generate_sound_request,
+    validate_sound_requests,
+)
 from voice_providers.pocket_tts_raven import (
     PocketTtsRavenProvider,
     load_raven_installation,
@@ -148,6 +153,110 @@ def deck_review_script(shot_id: str, review_token: str | None) -> str:
     return f"""<script>
 const shotId = {shot_json};
 const reviewToken = {token_json};
+const shotActionButtons = [...document.querySelectorAll('.shot-action-button')];
+const shotActionStatus = document.querySelector('#shot-action-status');
+const shotActionOutput = document.querySelector('#shot-action-output');
+const shotActionRefresh = document.querySelector('#shot-action-refresh');
+let shotActionPollTimer;
+
+async function readReviewJson(response) {{
+    const body = await response.text();
+    try {{
+        return JSON.parse(body);
+    }} catch (error) {{
+        const kind = body.trimStart().startsWith('<') ? 'HTML' : 'non-JSON data';
+        throw new Error(
+            `Review server returned ${{kind}} (HTTP ${{response.status}}). ` +
+            'Reload this page from the active review-server URL.'
+        );
+    }}
+}}
+
+function presentShotJob(job) {{
+    const running = job.status === 'running';
+    shotActionButtons.forEach((button) => {{
+        button.disabled = running || button.dataset.blocked === 'true';
+    }});
+    if (!shotActionStatus || job.status === 'idle') return;
+    const sound = job.sound_id ? ` / ${{job.sound_id}}` : '';
+    const label = job.shot_id ? `${{job.action.replaceAll('-', ' ')}} / ${{job.shot_id}}${{sound}}` :
+        job.action.replaceAll('-', ' ');
+    shotActionStatus.textContent = running ? `${{label}} is running...` :
+        job.status === 'succeeded' ? `${{label}} completed.` : `${{label}} failed.`;
+    shotActionStatus.className = `shot-action-status ${{job.status}}`;
+    if (shotActionOutput && job.output) {{
+        shotActionOutput.hidden = false;
+        shotActionOutput.textContent = job.output;
+    }}
+    if (shotActionRefresh) shotActionRefresh.hidden = job.status !== 'succeeded';
+}}
+
+async function fetchShotActionStatus(refreshOnSuccess = false) {{
+    const response = await fetch('/api/actions/current', {{
+        headers: {{'X-Review-Token': reviewToken}},
+    }});
+    const job = await readReviewJson(response);
+    if (!response.ok) throw new Error(job.error || `HTTP ${{response.status}}`);
+    presentShotJob(job);
+    if (job.status === 'running') {{
+        shotActionPollTimer = setTimeout(
+            () => fetchShotActionStatus(refreshOnSuccess), 1000
+        );
+    }} else if (refreshOnSuccess && job.status === 'succeeded') {{
+        location.reload();
+    }}
+}}
+
+shotActionButtons.forEach((button) => button.addEventListener('click', async () => {{
+    const payload = {{
+        action: button.dataset.action,
+        shot_id: shotId,
+        ...(button.dataset.soundId ? {{sound_id: button.dataset.soundId}} : {{}}),
+    }};
+    if (button.dataset.action === 'approve-sound-candidate') {{
+        const candidate = button.closest('.sound-candidate');
+        const request = button.closest('.sound-request');
+        const reviewer = request.querySelector('.sound-reviewer').value.trim();
+        if (!reviewer) {{
+            shotActionStatus.textContent = 'Enter the reviewer name before approval.';
+            shotActionStatus.className = 'shot-action-status failed';
+            return;
+        }}
+        payload.candidate_file = button.dataset.candidateFile;
+        payload.trim_start = Number(candidate.querySelector('.candidate-trim-start').value);
+        payload.trim_end = Number(candidate.querySelector('.candidate-trim-end').value);
+        payload.reviewer = reviewer;
+    }}
+    const confirmation = button.dataset.confirmMessage ||
+        `${{button.textContent}} may use paid generation APIs. Continue?`;
+    if (button.dataset.confirm === 'true' && !confirm(confirmation)) return;
+    clearTimeout(shotActionPollTimer);
+    shotActionButtons.forEach((item) => {{ item.disabled = true; }});
+    shotActionStatus.textContent = `Starting ${{button.textContent.toLowerCase()}}...`;
+    shotActionStatus.className = 'shot-action-status running';
+    shotActionOutput.hidden = true;
+    try {{
+        const response = await fetch('/api/actions', {{
+            method: 'POST',
+            headers: {{'Content-Type': 'application/json', 'X-Review-Token': reviewToken}},
+            body: JSON.stringify(payload),
+        }});
+        const job = await readReviewJson(response);
+        if (!response.ok) throw new Error(job.error || `HTTP ${{response.status}}`);
+        presentShotJob(job);
+        shotActionPollTimer = setTimeout(() => fetchShotActionStatus(true), 500);
+    }} catch (error) {{
+        shotActionStatus.textContent = error.message;
+        shotActionStatus.className = 'shot-action-status failed';
+        shotActionButtons.forEach((item) => {{
+            item.disabled = item.dataset.blocked === 'true';
+        }});
+    }}
+}}));
+if (shotActionRefresh) shotActionRefresh.addEventListener('click', () => location.reload());
+if (shotActionButtons.length) {{
+    fetchShotActionStatus().catch((error) => {{ shotActionStatus.textContent = error.message; }});
+}}
 document.querySelectorAll('.gain-control').forEach((control) => {{
     const slider = control.querySelector('.gain-slider');
     const number = control.querySelector('.gain-number');
@@ -159,8 +268,9 @@ document.querySelectorAll('.acoustic-control').forEach((control) => {{
     const output = control.querySelector('output');
     slider.addEventListener('input', () => {{ output.value = slider.value; }});
 }});
-document.querySelector('#render-mix').addEventListener('click', async () => {{
-    const button = document.querySelector('#render-mix');
+const renderMixButton = document.querySelector('#render-mix');
+if (renderMixButton) renderMixButton.addEventListener('click', async () => {{
+    const button = renderMixButton;
     const status = document.querySelector('#render-status');
     const payload = {{dialogue: [], sfx: []}};
     document.querySelectorAll('[data-layer-kind]').forEach((layer) => {{
@@ -184,7 +294,7 @@ document.querySelector('#render-mix').addEventListener('click', async () => {{
             headers: {{'Content-Type': 'application/json', 'X-Review-Token': reviewToken}},
             body: JSON.stringify(payload),
         }});
-        const result = await response.json();
+        const result = await readReviewJson(response);
         if (!response.ok) throw new Error(result.error || `HTTP ${{response.status}}`);
         const video = document.querySelector('#final-video');
         if (video && result.final_url) {{
@@ -208,10 +318,12 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
     dialogue = shot.get("dialogue", [])
     voices = storyboard.get("project", {}).get("voices", {})
     lines = []
+    audio_inputs_ready = True
     duration = float(shot.get("video", {}).get("duration", 0))
     for line in dialogue:
         output = (base / line["output_file"]).resolve()
         cached = output.is_file() and output.with_suffix(".json").is_file()
+        audio_inputs_ready = audio_inputs_ready and cached
         character = str(line.get("character", "Unknown"))
         voice_id = voices.get(character, {}).get("voice_id", "unassigned")
         player = (f'<audio controls preload="metadata" '
@@ -233,6 +345,7 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
     ambience_value = audio.get("ambience_file")
     if isinstance(ambience_value, str):
         ambience = (base / ambience_value).resolve()
+        audio_inputs_ready = audio_inputs_ready and ambience.is_file()
         player = (f'<audio controls preload="metadata" '
                   f'src="{deck_asset_url(ambience, deck_dir)}"></audio>'
                   if ambience.is_file() else "")
@@ -244,6 +357,7 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
         )
     for entry in audio.get("sfx", []):
         source = (base / entry["file"]).resolve()
+        audio_inputs_ready = audio_inputs_ready and source.is_file()
         player = (f'<audio controls preload="metadata" '
                   f'src="{deck_asset_url(source, deck_dir)}"></audio>'
                   if source.is_file() else "")
@@ -260,6 +374,9 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
     final = (base / final_value).resolve() if isinstance(final_value, str) else None
     mix_ready = bool(mix and mix.is_file())
     final_ready = bool(final and final.is_file())
+    raw_video_ready = _deck_file_ready(
+        base, shot.get("video", {}).get("output_file")
+    )
     mix_player = (f'<audio controls preload="metadata" '
                   f'src="{deck_asset_url(mix, deck_dir)}"></audio>'
                   if mix_ready and mix is not None else "")
@@ -268,9 +385,23 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
         f'src="{deck_asset_url(final, deck_dir)}"></video>'
         if final_ready and final is not None else ""
     )
+    render_blockers = []
+    if not audio_inputs_ready:
+        render_blockers.append("complete the audio sources")
+    if not raw_video_ready:
+        render_blockers.append("render the raw video")
+    render_disabled = ""
+    render_status = "Adjust layers, then render."
+    if render_blockers:
+        render_status = "First " + " and ".join(render_blockers) + "."
+        render_disabled = (
+            f' disabled title="{html.escape(render_status, quote=True)}"'
+        )
     review_controls = (
-        '<div class="render-actions"><button id="render-mix" type="button">Render mix</button>'
-        '<span id="render-status" class="render-status" aria-live="polite">Adjust layers, then render.</span></div>'
+        f'<div class="render-actions"><button id="render-mix" type="button"'
+        f'{render_disabled}>Render mix</button>'
+        f'<span id="render-status" class="render-status" aria-live="polite">'
+        f'{html.escape(render_status)}</span></div>'
         if review_token is not None else ""
     )
     if not lines and not mix_ready and not final_ready:
@@ -313,6 +444,186 @@ def _studio_shot_state(shot: dict, base: Path) -> dict[str, object]:
         "mix": _deck_file_ready(base, audio.get("mix_file")),
         "final": _deck_file_ready(base, audio.get("output_file")),
     }
+
+
+def deck_shot_actions(shot: dict, state: dict[str, object],
+                      review_token: str | None, base: Path,
+                      deck_dir: Path) -> str:
+    if review_token is None:
+        return ""
+    audio = shot.get("audio", {})
+    actions = []
+
+    def button_markup(action: str, label: str, confirm: bool = False,
+                      blocked: str | None = None,
+                      sound_id: str | None = None,
+                      candidate_file: str | None = None,
+                      confirm_message: str | None = None) -> str:
+        blocked_attributes = (
+            f' data-blocked="true" disabled title="{html.escape(blocked, quote=True)}"'
+            if blocked else ' data-blocked="false"'
+        )
+        sound_attribute = (
+            f' data-sound-id="{html.escape(sound_id, quote=True)}"'
+            if sound_id else ""
+        )
+        candidate_attribute = (
+            f' data-candidate-file="{html.escape(candidate_file, quote=True)}"'
+            if candidate_file else ""
+        )
+        confirm_attribute = (
+            f' data-confirm-message="{html.escape(confirm_message, quote=True)}"'
+            if confirm_message else ""
+        )
+        return (
+            f'<button class="shot-action-button" type="button" '
+            f'data-action="{action}" data-confirm="{str(confirm).lower()}"'
+            f'{sound_attribute}{candidate_attribute}{confirm_attribute}'
+            f'{blocked_attributes}>'
+            f'{html.escape(label)}</button>'
+        )
+
+    def button(action: str, label: str, confirm: bool = False,
+               blocked: str | None = None) -> None:
+        actions.append(button_markup(action, label, confirm, blocked))
+
+    sound_rows = []
+    for request in shot.get("sound_requests", []):
+        if not isinstance(request, dict):
+            continue
+        request_id = request.get("id")
+        prompt = request.get("prompt")
+        target_value = request.get("target_file")
+        if not all(isinstance(value, str) and value for value in (
+                request_id, prompt, target_value)):
+            continue
+        target = (base / target_value).resolve()
+        target_ready = target.is_file() and target.with_suffix(".json").is_file()
+        provider = request.get("provider")
+        output_value = request.get("output_dir")
+        output_dir = (
+            (base / output_value).resolve()
+            if isinstance(output_value, str) and output_value else None
+        )
+        report = output_dir / "report.json" if output_dir is not None else None
+        candidate_ready = bool(report and report.is_file())
+        links = []
+        if candidate_ready and report is not None:
+            links.append(
+                f'<a href="{deck_asset_url(report, deck_dir)}">Candidate report</a>'
+            )
+        if target_ready:
+            status = "Approved WAV ready; add it to the shot audio mix"
+            control = ""
+        elif candidate_ready:
+            status = "Candidates ready for listening review and approval"
+            duration_value = request.get("duration_seconds", 0)
+            candidate_duration = float(duration_value) \
+                if isinstance(duration_value, (int, float)) else 0.0
+            candidates = []
+            for candidate in sorted(output_dir.glob("candidate-*.wav")):
+                candidate_name = candidate.name
+                approve = button_markup(
+                    "approve-sound-candidate", "Approve", confirm=True,
+                    sound_id=request_id, candidate_file=candidate_name,
+                    confirm_message=(
+                        f"Publish {candidate_name} as the production WAV?"
+                    ),
+                )
+                candidates.append(
+                    '<div class="sound-candidate">'
+                    f'<div><strong>{html.escape(candidate.stem)}</strong>'
+                    f'<audio controls preload="metadata" '
+                    f'src="{deck_asset_url(candidate, deck_dir)}"></audio></div>'
+                    '<div class="candidate-controls">'
+                    f'<label>Trim start <input class="candidate-trim-start" '
+                    f'type="number" min="0" max="{candidate_duration:g}" '
+                    f'step="0.05" value="0"></label>'
+                    f'<label>Trim end <input class="candidate-trim-end" '
+                    f'type="number" min="0" max="{candidate_duration:g}" '
+                    f'step="0.05" value="{candidate_duration:g}"></label>'
+                    f'{approve}</div></div>'
+                )
+            regenerate = button_markup(
+                "generate-sound-candidates", "Generate new candidates", confirm=True,
+                sound_id=request_id,
+                confirm_message=(
+                    "Replace this candidate set with newly seeded candidates? "
+                    "The current set is retained if generation fails."
+                ),
+            )
+            control = (
+                '<div class="candidate-review">'
+                '<label class="reviewer-field">Reviewer '
+                '<input class="sound-reviewer" type="text" maxlength="100" '
+                'autocomplete="name" placeholder="Your name"></label>'
+                f'{"".join(candidates)}<div class="candidate-regenerate">'
+                f'{regenerate}</div></div>'
+            )
+        elif provider == "stable_audio_3_mlx":
+            status = "Candidate set missing"
+            control = button_markup(
+                "generate-sound-candidates",
+                "Generate candidates",
+                sound_id=request_id,
+            )
+        else:
+            status = "No automatic candidate generator configured"
+            control = button_markup(
+                "generate-sound-candidates",
+                "Provide reviewed WAV",
+                blocked="Add a reviewed source at the request's target file",
+                sound_id=request_id,
+            )
+        sound_rows.append(
+            '<li class="sound-request">'
+            f'<div><strong>{html.escape(request_id)}</strong>'
+            f'<span>{html.escape(str(request.get("kind", "sound")))}</span></div>'
+            f'<p>{html.escape(prompt)}</p>'
+            f'<div class="sound-request-status">{html.escape(status)}</div>'
+            f'<div class="sound-request-links">{" ".join(links)}</div>{control}</li>'
+        )
+
+    dialogue_ready = int(state["dialogue_ready"]) == int(state["dialogue_total"])
+    layers_ready = int(state["layers_ready"]) == int(state["layers_total"])
+    audio_ready = dialogue_ready and layers_ready
+    if int(state["dialogue_ready"]) < int(state["dialogue_total"]):
+        button("generate-dialogue", "Generate voice")
+    if not state["clip"] and shot.get("video", {}).get("output_file"):
+        button("render-clips", "Render video", confirm=True)
+    if not state["mix"] and audio.get("mix_file"):
+        button(
+            "build-mixes", "Build audio mix",
+            blocked=None if audio_ready else "Generate voice and provide reviewed sound layers first",
+        )
+    if not state["final"] and audio.get("output_file"):
+        final_blockers = []
+        if not state["clip"]:
+            final_blockers.append("render the raw video")
+        if not audio_ready:
+            final_blockers.append("complete the audio sources")
+        button(
+            "build-finals", "Build final clip",
+            blocked=("First " + " and ".join(final_blockers)) if final_blockers else None,
+        )
+    if not actions and not sound_rows:
+        return ""
+    sounds = (
+        '<div class="sound-requests"><h3>Sound requests</h3>'
+        '<p>Candidate sets stay outside the production mix until a reviewed '
+        'WAV is explicitly approved.</p>'
+        f'<ul>{"".join(sound_rows)}</ul></div>'
+        if sound_rows else ""
+    )
+    return (
+        '<section class="shot-actions" aria-labelledby="shot-actions-title">'
+        '<div><h2 id="shot-actions-title">Missing assets</h2>'
+        '<p>Run this shot only. Existing outputs are reused.</p></div>'
+        f'{sounds}<div class="shot-action-buttons">{"".join(actions)}</div>'
+        '<span id="shot-action-status" class="shot-action-status" aria-live="polite">'
+        'Ready.</span><button id="shot-action-refresh" type="button" hidden>'
+        'Refresh shot</button><pre id="shot-action-output" hidden></pre></section>'
+    )
 
 
 def _studio_bom_panel(storyboard: dict, base: Path, deck_dir: Path) -> str:
@@ -545,6 +856,19 @@ const actionOutput = document.querySelector('#action-output');
 const refreshButton = document.querySelector('#action-refresh');
 let pollTimer;
 
+async function readReviewJson(response) {{
+    const body = await response.text();
+    try {{
+        return JSON.parse(body);
+    }} catch (error) {{
+        const kind = body.trimStart().startsWith('<') ? 'HTML' : 'non-JSON data';
+        throw new Error(
+            `Review server returned ${{kind}} (HTTP ${{response.status}}). ` +
+            'Reload this page from the active review-server URL.'
+        );
+    }}
+}}
+
 function presentJob(job) {{
     const running = job.status === 'running';
     actionButtons.forEach((button) => {{ button.disabled = running; }});
@@ -563,7 +887,7 @@ async function fetchStatus() {{
     const response = await fetch('/api/actions/current', {{
         headers: {{'X-Review-Token': studioToken}},
     }});
-    const job = await response.json();
+    const job = await readReviewJson(response);
     if (!response.ok) throw new Error(job.error || `HTTP ${{response.status}}`);
     presentJob(job);
     if (job.status === 'running') pollTimer = setTimeout(fetchStatus, 1000);
@@ -583,7 +907,7 @@ actionButtons.forEach((button) => button.addEventListener('click', async () => {
             headers: {{'Content-Type': 'application/json', 'X-Review-Token': studioToken}},
             body: JSON.stringify({{action: button.dataset.action}}),
         }});
-        const job = await response.json();
+        const job = await readReviewJson(response);
         if (!response.ok) throw new Error(job.error || `HTTP ${{response.status}}`);
         presentJob(job);
         pollTimer = setTimeout(fetchStatus, 500);
@@ -799,6 +1123,9 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
                         metadata.append(str(video_cfg["model"]))
                 audio_section = deck_audio_section(
                     storyboard, shot, base, deck_dir, review_token)
+                shot_actions = deck_shot_actions(
+                    shot, _studio_shot_state(shot, base), review_token,
+                    base, deck_dir)
                 review_script = deck_review_script(shot["id"], review_token)
 
                 page = f"""<!doctype html>
@@ -871,6 +1198,34 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         #render-mix:disabled {{ cursor: wait; opacity: 0.55; }}
         .render-status {{ color: #7fa5c1; font-size: 0.82rem; }}
         .render-status.success {{ color: #7dd9a5; }} .render-status.error {{ color: #ff9a92; }}
+        .shot-actions {{ display: grid; gap: 12px; margin-top: 18px; padding: 18px; border: 1px solid #315b7c; background: #081d31; }}
+        .shot-actions h2 {{ margin: 0; color: #e8f1ff; font: 600 1.05rem Georgia, serif; text-transform: none; }}
+        .shot-actions p {{ margin: 5px 0 0; color: #7fa5c1; font-size: 0.78rem; }}
+        .shot-action-buttons {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+        .sound-requests {{ grid-column: 1 / -1; }}
+        .sound-requests h3 {{ margin: 0 0 4px; font-size: 1rem; }}
+        .sound-requests > p {{ margin: 0 0 12px; color: #9fb1c6; }}
+        .sound-requests ul {{ display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }}
+        .sound-request {{ display: grid; grid-template-columns: minmax(150px, .65fr) minmax(220px, 1.5fr) minmax(180px, 1fr) auto; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid #29435f; }}
+        .sound-request > div:first-child {{ display: flex; flex-direction: column; gap: 2px; }}
+        .sound-request span, .sound-request-status {{ color: #9fb1c6; font-size: .82rem; }}
+        .sound-request p {{ margin: 0; }}
+        .sound-request-links {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+        .candidate-review {{ grid-column: 1 / -1; display: grid; gap: 10px; }}
+        .reviewer-field {{ display: grid; grid-template-columns: auto minmax(180px, 320px); gap: 8px; align-items: center; justify-content: start; }}
+        .sound-candidate {{ display: grid; grid-template-columns: minmax(220px, 1fr) auto; gap: 12px; align-items: end; padding: 10px; background: #0a1b2d; border: 1px solid #29435f; }}
+        .sound-candidate > div:first-child {{ display: grid; gap: 6px; }}
+        .sound-candidate audio {{ width: 100%; min-width: 0; }}
+        .candidate-controls {{ display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }}
+        .candidate-controls label {{ display: grid; gap: 4px; color: #9fb1c6; font-size: .78rem; }}
+        .candidate-controls input, .sound-reviewer {{ min-height: 36px; padding: 6px 8px; color: #eef6ff; background: #06111e; border: 1px solid #45617f; }}
+        .candidate-controls input {{ width: 92px; }}
+        .candidate-regenerate {{ display: flex; justify-content: flex-end; }}
+        .shot-action-button, #shot-action-refresh {{ min-height: 38px; padding: 8px 12px; color: #04111e; font-weight: 800; background: #69d0e6; border: 0; cursor: pointer; }}
+        .shot-action-button:disabled {{ cursor: wait; opacity: 0.55; }}
+        .shot-action-status {{ color: #7fa5c1; font-size: 0.78rem; }}
+        .shot-action-status.succeeded {{ color: #7dd9a5; }} .shot-action-status.failed {{ color: #ff9a92; }}
+        #shot-action-output {{ max-height: 140px; margin: 0; overflow: auto; border-left-color: #315b7c; font-size: 0.7rem; }}
         @media (max-width: 850px) {{
             header {{ align-items: flex-start; flex-direction: column; padding-block: 20px; }}
             main {{ grid-template-columns: 1fr; padding-top: 22px; }}
@@ -878,10 +1233,14 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
             .layer-controls {{ grid-template-columns: 1fr 1fr; }}
             .layer-controls label:first-child {{ grid-column: 1 / -1; }}
             .acoustic-controls {{ grid-template-columns: 1fr; }}
+            .sound-request {{ grid-template-columns: 1fr 1fr; }}
         }}
         @media (max-width: 520px) {{
             header, main {{ width: min(100% - 24px, 1500px); }}
+            .sound-candidate {{ grid-template-columns: 1fr; }}
+            .reviewer-field {{ grid-template-columns: 1fr; }}
             nav {{ width: 100%; }} nav a, nav span {{ flex: 1; min-width: 0; }}
+            .sound-request {{ grid-template-columns: 1fr; }}
         }}
     </style>
 </head>
@@ -893,6 +1252,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
     <main>
         <section class="media-column">
             {image_media}
+            {shot_actions}
             {audio_section}
         </section>
         <article>
@@ -1316,6 +1676,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--force-audio", action="store_true",
                         help="regenerate selected dialogue WAVs and rebuild "
                             "shot mixes even when fingerprints match")
+    parser.add_argument("--generate-sound-candidates", metavar="REQUEST_ID",
+                        help="generate one review-only sound candidate set "
+                             "declared by the single shot selected with --shots")
     parser.add_argument("--dry-run", action="store_true",
                         help="print what would be generated, submit nothing")
     parser.add_argument("--fail-fast", action="store_true",
@@ -1329,7 +1692,7 @@ def main(argv: list[str] | None = None) -> None:
             and not args.validate_dialogue \
             and not args.validate_audio \
             and not args.voices_only and not args.audio_only \
-            and not args.mix_audio:
+            and not args.mix_audio and not args.generate_sound_candidates:
         die("No API key found. Set the OPENROUTER_API_KEY environment variable "
             "or pass --api-key.")
 
@@ -1356,6 +1719,23 @@ def main(argv: list[str] | None = None) -> None:
     reference_images = storyboard.get("project", {}).get("reference_images", {})
     selected = set(args.shots.split(",")) if args.shots else None
     managed_shots = selected_managed_shots(storyboard, selected)
+
+    if args.generate_sound_candidates:
+        if selected is None or len(selected) != 1:
+            die("--generate-sound-candidates requires exactly one shot in --shots")
+        shot_id = next(iter(selected))
+        try:
+            report = generate_sound_request(
+                storyboard,
+                shot_id,
+                args.generate_sound_candidates,
+                base=base,
+                project_dir=storyboard_path.parent,
+            )
+        except SoundRequestError as exc:
+            die(f"sound candidate generation failed: {exc}")
+        print(f"Sound candidates ready: {report}")
+        return
     if args.video_duration is not None and managed_shots and any(
             shot["video"].get("duration") != args.video_duration
             for shot in managed_shots):
@@ -1370,7 +1750,13 @@ def main(argv: list[str] | None = None) -> None:
                 selected=selected,
                 project_dir=storyboard_path.parent,
             )
-        except StoryboardAudioError as exc:
+            sound_request_count = validate_sound_requests(
+                storyboard,
+                base=base,
+                project_dir=storyboard_path.parent,
+                selected=selected,
+            )
+        except (StoryboardAudioError, SoundRequestError) as exc:
             label = "audio" if args.validate_audio else "dialogue"
             die(f"{label} validation failed:\n{exc}")
         line_label = "line" if result.dialogue_count == 1 else "lines"
@@ -1379,7 +1765,8 @@ def main(argv: list[str] | None = None) -> None:
         print(
             f"{label} validation passed: {result.dialogue_count} dialogue "
             f"{line_label}, {len(result.voice_keys)} {voice_label}, "
-            f"{len(result.shot_ids)} shot(s)."
+            f"{len(result.shot_ids)} shot(s), "
+            f"{sound_request_count} sound request(s)."
         )
         return
 

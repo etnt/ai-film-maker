@@ -226,6 +226,39 @@ compatibility value of `50`; new dry entries default to `0`.
 These reviewed values are included in mix fingerprints. Changing any control
 therefore rebuilds the mix and final clip deterministically.
 
+### Shot-page sound requests
+
+Shots may declare `sound_requests` for authored cues that do not yet have an
+approved production WAV. Each request has a stable `id`, `kind`, `provider`,
+literal one-line `prompt`, and `target_file`. Isolated Foley requests using
+`stable_audio_3_mlx` and separately generated ambience layers also declare
+`output_dir`, `duration_seconds`, `seed`, and `candidate_count`. Provider
+`external` means that no automatic candidate generator is configured: the
+Studio shows the cue while a reviewed recorded, library, reused, or separately
+generated WAV is supplied at the target path.
+
+When the local review server is running, each missing supported sound cue has
+its own **Generate candidates** button on the shot page. Generated candidates
+appear with audio players, trim controls, a reviewer field, and an **Approve**
+button. Approval validates the selected file against its report and publishes
+the 48 kHz production WAV plus provenance sidecar at the storyboard's trusted
+`target_file`; the browser cannot choose that path.
+
+If none is suitable, **Generate new candidates** advances to the next unused
+seed block. The current candidate set remains available until its complete
+replacement has generated successfully. Prompts, model settings, seed
+progression, and paths are resolved by the trusted backend. Stable Audio 3 MLX
+remains unsuitable for a compound scene prompt; ambience must be requested as
+one independently reviewable layer, such as city hum, rather than a complete
+soundscape.
+
+The same deterministic action is available from the command line:
+
+```bash
+python3 run_storyboard.py --storyboard Project/storyboard.json \
+  --shots shot-01 --generate-sound-candidates service-tube-chime
+```
+
 ### Foley candidate generation
 
 Stable Audio 3 MLX candidate generation is an explicit, isolated workflow for
@@ -336,9 +369,20 @@ pending work instead of preventing the deck from opening. Each shot page shows
 its prompt, voice and timing details, playable layers and mix, final-clip
 status, and a link back to the studio overview.
 
-When the project contains `bom.json` (or a legacy `bom.md`), the studio also shows a compact Budget desk
-with the recommended and budget grand totals, serial production-time estimate,
-pricing verification date, and a link to the full BOM. Recorded raw-clip
+When served with `--review-deck`, each shot page also offers controls for its
+missing configured outputs: dialogue voice WAVs, the raw video clip, the shot
+audio mix, and the final muxed clip. Every action is constrained to that shot
+through the same token-protected allowlist as the Studio controls; raw video
+generation still requires an explicit paid-action confirmation. Completed
+outputs are omitted after refresh, while downstream controls stay disabled
+until their voice, reviewed sound-layer, raw-video, and mix prerequisites are
+ready. Ambience and Foley source creation remain separate because candidate
+sounds must be reviewed and promoted before the deterministic mix can use them.
+
+When the project contains `bom.json` (or a legacy `bom.md`), the studio also
+shows a compact Budget desk with the recommended and budget grand totals,
+serial production-time estimate, pricing verification date, and a link to the
+full BOM. Recorded raw-clip
 `usage.cost` values are summed separately so estimates are never confused with
 the partial actual spend captured by available sidecars.
 

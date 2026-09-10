@@ -184,6 +184,12 @@ def _finite_number(value: object, name: str) -> float:
     return float(value)
 
 
+def candidate_duration(candidate: Path) -> float:
+    """Validate a reported candidate and return its declared duration."""
+    _, selected, _ = _load_candidate(candidate.expanduser().resolve())
+    return float(selected["media"]["duration_seconds"])
+
+
 def _inspect_approved_wav(path: Path, expected_duration: float) -> dict[str, object]:
     try:
         with wave.open(str(path), "rb") as source:

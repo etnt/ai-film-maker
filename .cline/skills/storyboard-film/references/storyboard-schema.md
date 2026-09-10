@@ -3,8 +3,12 @@
 `storyboard.json` is the machine-readable single source of truth. Human docs
 reference it; the runner consumes it. Template: `templates/storyboard.json`;
 runner: `templates/run_storyboard.py`; offline audio contract:
-`templates/storyboard_audio.py`; FFmpeg media pipeline:
-`templates/storyboard_media.py` (copy all four into the project directory).
+`templates/storyboard_audio.py`; sound request and approval modules:
+`templates/storyboard_sound.py`, `templates/storyboard_review.py`, and
+`templates/foley_approval.py`; Stable Audio adapter:
+`templates/stable_audio_3_mlx.py`; FFmpeg media pipeline:
+`templates/storyboard_media.py` (copy all runtime companions into the project
+directory).
 
 ## Top level
 
@@ -67,6 +71,30 @@ runner: `templates/run_storyboard.py`; offline audio contract:
   "id": "shot-01",
   "title": "The Grin",
   "synopsis": "one-line story beat",
+  "sound_requests": [
+    {
+      "id": "service-chime",
+      "kind": "foley",
+      "provider": "stable_audio_3_mlx",
+      "prompt": "a single soft chime from a small brass service panel",
+      "target_file": "<project>/audio/sfx/shot-01-service-chime.wav",
+      "output_dir": "<project>/audio/candidates/shot-01-service-chime",
+      "duration_seconds": 2,
+      "seed": 4102,
+      "candidate_count": 3
+    },
+    {
+      "id": "city-hum",
+      "kind": "ambience",
+      "provider": "stable_audio_3_mlx",
+      "prompt": "continuous muffled city hum heard through a hotel window",
+      "target_file": "<project>/audio/ambience/shot-01-city-hum.wav",
+      "output_dir": "<project>/audio/candidates/shot-01-city-hum",
+      "duration_seconds": 8,
+      "seed": 4103,
+      "candidate_count": 3
+    }
+  ],
   "dialogue": [
     {
       "id": "shot-01-line-01",
@@ -114,6 +142,15 @@ Rules:
   exact-duration PCM16 WAV and `audio.output_file` for the final voiced clip;
   `audio.ambience_file` is optional. Keep `video.output_file` as the raw visual
   clip so a visual reroll cannot overwrite an accepted final clip.
+- `sound_requests` describes missing source material separately from approved
+  `audio` inputs. IDs use lowercase letters, digits, and hyphens; paths remain
+  inside the project. `stable_audio_3_mlx` is allowed for isolated `foley` or
+  one independently reviewable `ambience` layer and requires a one-line
+  prompt, output directory, duration from 1 to 30 seconds, deterministic seed,
+  and 1–20 candidates. It is not used for compound scene soundscapes. Provider
+  `external` means no automatic candidate generator is configured and a
+  reviewed source must be supplied at `target_file`. Candidate generation
+  never mutates `audio.sfx` or promotes a production WAV.
 - Managed dialogue is placed at `start_seconds` without time stretching.
   Lines may not overlap unless `audio.allow_overlap` is true, and the last line
   must leave the default 0.25-second tail margin.
@@ -166,6 +203,8 @@ location is gone — moving the script must not change path resolution.
   key or Raven runtime required),
   `--voices-only` (synthesize/reuse dialogue WAVs), `--audio-only` (synthesize
   dialogue and build mixes), `--clips-only` (render raw visual clips only),
+  `--generate-sound-candidates REQUEST_ID` with exactly one `--shots ID`
+  (generate the declared review-only candidate set),
   `--mix-audio` (build/reuse mixes and mux existing raw clips), and
   `--force-audio` (force dialogue resynthesis; downstream media still reuses
   matching content fingerprints),

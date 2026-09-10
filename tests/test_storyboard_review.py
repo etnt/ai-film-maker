@@ -48,6 +48,23 @@ class StoryboardReviewTests(unittest.TestCase):
                     "duration": 3,
                     "output_file": "Project/clips/raw/shot-01.mp4",
                 },
+                "sound_requests": [{
+                    "id": "service-chime",
+                    "kind": "foley",
+                    "provider": "stable_audio_3_mlx",
+                    "prompt": "a single soft brass service chime",
+                    "target_file": "Project/audio/sfx/shot-01-service-chime.wav",
+                    "output_dir": "Project/audio/candidates/shot-01-service-chime",
+                    "duration_seconds": 2,
+                    "seed": 4102,
+                    "candidate_count": 3,
+                }, {
+                    "id": "city-hum",
+                    "kind": "ambience",
+                    "provider": "external",
+                    "prompt": "a continuous muffled casino city hum",
+                    "target_file": "Project/audio/ambience/shot-01-city-hum.wav",
+                }],
             }],
         }
         self.storyboard_path.write_text(
@@ -208,6 +225,31 @@ class StoryboardReviewTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 403)
         raised.exception.close()
 
+    def test_review_html_is_not_cached_across_server_restarts(self) -> None:
+        page = self.deck / "index.html"
+        page.write_text("review", encoding="utf-8")
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(),
+            token="test-token",
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{server.server_port}/Project/deck/index.html"
+            ) as response:
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(response.read(), b"review")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     def test_studio_action_uses_allowlisted_cli_and_refreshes_deck(self) -> None:
         completed = threading.Event()
         render_deck = mock.Mock(side_effect=lambda *args, **kwargs: completed.set())
@@ -236,6 +278,113 @@ class StoryboardReviewTests(unittest.TestCase):
         self.assertIn("--validate-audio", command)
         self.assertEqual(command[-2:], ["--shots", "shot-01"])
         render_deck.assert_called_once()
+        server.server_close()
+
+    def test_studio_action_scopes_allowlisted_cli_to_valid_shot(self) -> None:
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token",
+        )
+
+        with mock.patch(
+            "storyboard_review.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout="clip rendered"),
+        ) as run:
+            job = server.start_action("render-clips", shot_id="shot-01")
+            self.assertTrue(completed.wait(1))
+
+        self.assertEqual(job["shot_id"], "shot-01")
+        self.assertEqual(run.call_args.args[0][-2:], ["--shots", "shot-01"])
+        with self.assertRaises(ReviewRequestError):
+            server.start_action("render-clips", shot_id="missing-shot")
+        server.server_close()
+
+    def test_studio_action_uses_only_declared_sound_request(self) -> None:
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token",
+        )
+
+        with mock.patch(
+            "storyboard_review.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout="candidates ready"),
+        ) as run:
+            job = server.start_action(
+                "generate-sound-candidates",
+                shot_id="shot-01",
+                sound_id="service-chime",
+            )
+            self.assertTrue(completed.wait(1))
+
+        self.assertEqual(job["sound_id"], "service-chime")
+        command = run.call_args.args[0]
+        self.assertIn("--generate-sound-candidates", command)
+        self.assertEqual(command[-3:], ["service-chime", "--shots", "shot-01"])
+        with self.assertRaisesRegex(ReviewRequestError, "unknown sound request"):
+            server.start_action(
+                "generate-sound-candidates",
+                shot_id="shot-01",
+                sound_id="not-declared",
+            )
+        with self.assertRaisesRegex(ReviewRequestError, "no automatic candidate generator"):
+            server.start_action(
+                "generate-sound-candidates",
+                shot_id="shot-01",
+                sound_id="city-hum",
+            )
+        server.server_close()
+
+    def test_studio_approves_only_declared_candidate_to_trusted_target(self) -> None:
+        completed = threading.Event()
+        candidate = self.project / "audio" / "candidates" / "shot-01-service-chime" / "candidate-01.wav"
+        candidate.parent.mkdir(parents=True)
+        candidate.write_bytes(b"candidate")
+        target = self.project / "audio" / "sfx" / "shot-01-service-chime.wav"
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token",
+        )
+
+        with mock.patch("storyboard_review.candidate_duration", return_value=2.0), \
+                mock.patch("storyboard_review.approve_candidate", return_value=target.with_suffix(".json")) as approve:
+            job = server.start_action(
+                "approve-sound-candidate",
+                shot_id="shot-01",
+                sound_id="service-chime",
+                candidate_file="candidate-01.wav",
+                trim_start=0.25,
+                trim_end=1.75,
+                reviewer="Test Reviewer",
+            )
+            self.assertTrue(completed.wait(1))
+
+        self.assertEqual(job["candidate_file"], "candidate-01.wav")
+        self.assertEqual(approve.call_args.kwargs["candidate"], candidate.resolve())
+        self.assertEqual(approve.call_args.kwargs["output"], target.resolve())
+        self.assertEqual(approve.call_args.kwargs["reviewer"], "Test Reviewer")
+        with self.assertRaisesRegex(ReviewRequestError, "candidate filename"):
+            server.start_action(
+                "approve-sound-candidate", shot_id="shot-01",
+                sound_id="service-chime", candidate_file="../candidate-01.wav",
+                trim_start=0.0, trim_end=2.0, reviewer="Test Reviewer",
+            )
         server.server_close()
 
     def test_studio_action_rejects_unknown_and_concurrent_jobs(self) -> None:
@@ -282,6 +431,82 @@ class StoryboardReviewTests(unittest.TestCase):
             request = urllib.request.Request(
                 f"http://127.0.0.1:{server.server_port}/api/actions",
                 data=json.dumps({"action": "run-anything"}).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Review-Token": "test-token",
+                },
+            )
+            with mock.patch("storyboard_review.subprocess.run") as run, \
+                    self.assertRaises(urllib.error.HTTPError) as raised:
+                urllib.request.urlopen(request)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        self.assertEqual(raised.exception.code, 400)
+        raised.exception.close()
+        run.assert_not_called()
+
+    def test_studio_action_endpoint_rejects_unknown_shot(self) -> None:
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(),
+            token="test-token",
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/api/actions",
+                data=json.dumps({
+                    "action": "render-clips",
+                    "shot_id": "missing-shot",
+                }).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Review-Token": "test-token",
+                },
+            )
+            with mock.patch("storyboard_review.subprocess.run") as run, \
+                    self.assertRaises(urllib.error.HTTPError) as raised:
+                urllib.request.urlopen(request)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        self.assertEqual(raised.exception.code, 400)
+        raised.exception.close()
+        run.assert_not_called()
+
+    def test_studio_action_endpoint_rejects_browser_supplied_sound_prompt(self) -> None:
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(),
+            token="test-token",
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/api/actions",
+                data=json.dumps({
+                    "action": "generate-sound-candidates",
+                    "shot_id": "shot-01",
+                    "sound_id": "service-chime",
+                    "prompt": "untrusted browser prompt",
+                }).encode("utf-8"),
                 method="POST",
                 headers={
                     "Content-Type": "application/json",

@@ -316,6 +316,11 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn("Wall material", review_page)
         self.assertIn('id="render-mix"', review_page)
         self.assertIn("test-token", review_page)
+        self.assertIn('data-action="render-clips"', review_page)
+        self.assertIn('data-action="build-finals"', review_page)
+        self.assertNotIn('data-action="generate-dialogue"', review_page)
+        self.assertNotIn('data-action="build-mixes"', review_page)
+        self.assertIn('...(button.dataset.soundId ? {sound_id: button.dataset.soundId} : {})', review_page)
         review_studio = (deck / "index.html").read_text(encoding="utf-8")
         for action in (
             "validate-audio",
@@ -356,6 +361,108 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn("0 of 1 start frames ready", studio)
         self.assertIn("Start frame pending", studio)
         self.assertIn("Start frame pending", shot_page)
+
+    def test_review_shot_offers_only_missing_asset_actions(self) -> None:
+        self.storyboard["shots"][0]["title"] = "First shot"
+        self.storyboard["shots"][0]["start_image"] = {
+            "output_file": "Project/images/shot-01.png"
+        }
+        deck = self.project / "deck"
+
+        run_storyboard.create_deck(
+            self.storyboard, self.base.resolve(), deck, None,
+            review_token="test-token",
+        )
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+
+        self.assertIn("Missing assets", page)
+        self.assertIn('data-action="generate-dialogue"', page)
+        self.assertIn('data-action="render-clips" data-confirm="true"', page)
+        self.assertIn('data-action="build-mixes" data-confirm="false" data-blocked="true" disabled', page)
+        self.assertIn('data-action="build-finals" data-confirm="false" data-blocked="true" disabled', page)
+        self.assertIn('id="render-mix" type="button" disabled', page)
+
+    def test_review_shot_offers_supported_sound_candidates_only(self) -> None:
+        self.storyboard["shots"][0]["title"] = "First shot"
+        self.storyboard["shots"][0]["start_image"] = {
+            "output_file": "Project/images/shot-01.png"
+        }
+        self.storyboard["shots"][0]["sound_requests"] = [
+            {
+                "id": "ice-shift",
+                "kind": "foley",
+                "provider": "stable_audio_3_mlx",
+                "prompt": "ice shifts once in a heavy glass stein",
+                "target_file": "Project/audio/sfx/shot-01-ice-shift.wav",
+                "output_dir": "Project/audio/candidates/shot-01-ice-shift",
+                "duration_seconds": 2,
+                "seed": 4101,
+                "candidate_count": 3,
+            },
+            {
+                "id": "city-hum",
+                "kind": "ambience",
+                "provider": "external",
+                "prompt": "continuous muffled casino city hum",
+                "target_file": "Project/audio/ambience/shot-01-city-hum.wav",
+            },
+        ]
+        deck = self.project / "deck"
+
+        run_storyboard.create_deck(
+            self.storyboard, self.base.resolve(), deck, None,
+            review_token="test-token",
+        )
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+
+        self.assertIn("Sound requests", page)
+        self.assertIn("ice shifts once", page)
+        self.assertIn('data-action="generate-sound-candidates"', page)
+        self.assertIn('data-sound-id="ice-shift"', page)
+        self.assertIn("No automatic candidate generator configured", page)
+        self.assertIn("Add a reviewed source at the request&#x27;s target file", page)
+
+    def test_review_shot_can_listen_approve_and_regenerate_candidates(self) -> None:
+        self.storyboard["shots"][0]["title"] = "First shot"
+        self.storyboard["shots"][0]["start_image"] = {
+            "output_file": "Project/images/shot-01.png"
+        }
+        self.storyboard["shots"][0]["sound_requests"] = [{
+            "id": "ice-shift",
+            "kind": "foley",
+            "provider": "stable_audio_3_mlx",
+            "prompt": "ice shifts once in a heavy glass stein",
+            "target_file": "Project/audio/sfx/shot-01-ice-shift.wav",
+            "output_dir": "Project/audio/candidates/shot-01-ice-shift",
+            "duration_seconds": 2,
+            "seed": 4101,
+            "candidate_count": 2,
+        }]
+        candidates = self.project / "audio" / "candidates" / "shot-01-ice-shift"
+        candidates.mkdir(parents=True)
+        (candidates / "report.json").write_text("{}", encoding="utf-8")
+        for index in (1, 2):
+            (candidates / f"candidate-{index:02d}.wav").write_bytes(b"wav")
+
+        deck = self.project / "deck"
+        run_storyboard.create_deck(
+            self.storyboard, self.base.resolve(), deck, None,
+            review_token="test-token",
+        )
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+
+        self.assertEqual(page.count('data-action="approve-sound-candidate"'), 2)
+        self.assertIn('data-candidate-file="candidate-01.wav"', page)
+        self.assertIn('class="candidate-trim-start"', page)
+        self.assertIn('class="candidate-trim-end"', page)
+        self.assertIn('class="sound-reviewer"', page)
+        self.assertIn('data-action="generate-sound-candidates"', page)
+        self.assertIn("Generate new candidates", page)
+        self.assertIn("Review server returned ${kind}", page)
+        self.assertIn("Reload this page from the active review-server URL.", page)
+        self.assertIn("fetchShotActionStatus(refreshOnSuccess = false)", page)
+        self.assertIn("fetchShotActionStatus(true)", page)
+        self.assertIn("refreshOnSuccess && job.status === 'succeeded'", page)
 
     def test_studio_summarizes_bom_and_recorded_spend(self) -> None:
         image = self.project / "images" / "shot-01.png"

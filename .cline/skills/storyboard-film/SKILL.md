@@ -80,7 +80,9 @@ and record the delta in this skill (see "Improving this skill" below).
 A project directory (one per film) containing `storyboard.md`,
 `storyboard.json`, `prompts/` (all per-shot prompts plus every reference-anchor
 prompt named by `project.reference_images`), optional consented `voices/`,
-`run_storyboard.py`, its `storyboard_audio.py` companion, then generated
+`run_storyboard.py`, its `storyboard_audio.py`, `storyboard_sound.py`,
+`storyboard_review.py`, `foley_approval.py`, `storyboard_media.py`, and
+`stable_audio_3_mlx.py` companions, then generated
 `images/`, optional HTML review `deck/`, `audio/`, and `clips/` plus canonical
 `bom.json` and human-readable `bom.md`. Default output is the full package; if
 the user only wants estimates, produce stages 1–5 and stop before generation.
