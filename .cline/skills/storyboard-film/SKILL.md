@@ -51,8 +51,10 @@ and reference-anchor prompt files → `storyboard.json` → automated start-imag
 5. **Prompts follow the prompt standards** (see `references/prompt-standards.md`):
    Veo image-to-video skeleton for clips, golden rules for stills. Banned filler
    words never render; concrete physical details do.
-6. **Budget with a BOM that includes a retake allowance**, and reconcile actual
-   spend afterwards via the `usage.cost` recorded in each clip's `.json` sidecar.
+6. **Budget with a BOM that includes a retake allowance.** Write canonical,
+   typed values to `bom.json`, render the same information for people in
+   `bom.md`, and reconcile actual spend afterwards via the `usage.cost`
+   recorded in each clip's `.json` sidecar. Never make consumers parse Markdown.
 
 ## Mandatory reading order — DO NOT PRODUCE ARTIFACTS WITHOUT THIS
 
@@ -79,9 +81,9 @@ A project directory (one per film) containing `storyboard.md`,
 `storyboard.json`, `prompts/` (all per-shot prompts plus every reference-anchor
 prompt named by `project.reference_images`), optional consented `voices/`,
 `run_storyboard.py`, its `storyboard_audio.py` companion, then generated
-`images/`, optional HTML review `deck/`, `audio/`, and `clips/` plus `bom.md`. Default
-output is the full package; if the user only wants estimates, produce stages
-1–5 and stop before generation.
+`images/`, optional HTML review `deck/`, `audio/`, and `clips/` plus canonical
+`bom.json` and human-readable `bom.md`. Default output is the full package; if
+the user only wants estimates, produce stages 1–5 and stop before generation.
 
 ## Improving this skill
 

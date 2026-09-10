@@ -32,7 +32,53 @@ Check: `pricing_skus`, `supported_durations`, `supported_resolutions`,
 `supported_aspect_ratios`, `supported_frame_images`. Adjust the storyboard to
 match (trim durations, change resolution) **before** costing.
 
-## BOM structure (`bom.md`)
+## Canonical BOM structure (`bom.json`)
+
+`bom.json` is the source of truth for tools and UI. Use JSON numbers for
+durations, rates, quantities, percentages, and costs; do not encode units or
+currency symbols in numeric fields. `bom.md` is a human-readable rendering of
+the same values and must not contain independent estimates.
+
+Required summary contract (schema version 1):
+
+```json
+{
+   "schema_version": 1,
+   "currency": "USD",
+   "pricing_verified": "2026-09-08",
+   "estimates": {
+      "recommended": {
+         "scenario": "Workhorse 1080p",
+         "base_cost_usd": 38.53,
+         "retake_allowance_rate": 0.2,
+         "retake_allowance_usd": 7.71,
+         "total_usd": 46.24
+      },
+      "budget": {
+         "scenario": "Budget 720p",
+         "base_cost_usd": 12.79,
+         "retake_allowance_rate": 0.2,
+         "retake_allowance_usd": 2.56,
+         "total_usd": 15.35
+      },
+      "serial_time": {
+         "min_minutes": 35,
+         "max_minutes": 110,
+         "typical_minutes": 60
+      }
+   },
+   "line_items": []
+}
+```
+
+Keep the required keys exactly as shown. Add typed `project`, `models`,
+`concurrent_time`, `exclusions`, and per-shot `line_items` when available.
+Each line item should identify its shot, duration, quantity/rate inputs, and
+calculated costs so totals can be independently checked. After writing both
+files, compare every summary total and timing estimate before treating the BOM
+as complete.
+
+## Human-readable BOM structure (`bom.md`)
 
 1. **Header**: models + unit prices + verification date; the config
    (resolution, audio, aspect).

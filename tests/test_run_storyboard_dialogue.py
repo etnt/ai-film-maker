@@ -271,7 +271,21 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         deck = self.project / "deck"
         run_storyboard.create_deck(self.storyboard, self.base.resolve(), deck, None)
         page = (deck / "shot-01.html").read_text(encoding="utf-8")
+        studio = (deck / "index.html").read_text(encoding="utf-8")
 
+        self.assertIn("Production studio", studio)
+        self.assertIn("Production path", studio)
+        self.assertIn("Build the visual anchors", studio)
+        self.assertIn("Produce dialogue", studio)
+        self.assertIn("Build the soundtrack", studio)
+        self.assertIn("Fine-tune and finish", studio)
+        self.assertIn('href="shot-01.html"', studio)
+        self.assertIn("1 of 1 start frames ready", studio)
+        self.assertIn("1 of 1 dialogue lines ready", studio)
+        self.assertIn("1 of 1 shot mixes ready", studio)
+        self.assertIn("0 of 1 final clips ready", studio)
+        self.assertNotIn('class="action-button"', studio)
+        self.assertNotIn("Budget desk", studio)
         self.assertIn("Dialogue &amp; audio", page)
         self.assertIn("speaker-v1", page)
         self.assertIn("0.25 s", page)
@@ -279,6 +293,7 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn("Mix ready", page)
         self.assertIn("Final clip missing", page)
         self.assertIn("<audio controls", page)
+        self.assertIn('<a href="index.html">Studio</a>', page)
 
         run_storyboard.create_deck(
             self.storyboard,
@@ -301,12 +316,139 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn("Wall material", review_page)
         self.assertIn('id="render-mix"', review_page)
         self.assertIn("test-token", review_page)
+        review_studio = (deck / "index.html").read_text(encoding="utf-8")
+        for action in (
+            "validate-audio",
+            "generate-images",
+            "generate-dialogue",
+            "render-clips",
+            "build-mixes",
+            "build-finals",
+        ):
+            self.assertIn(f'data-action="{action}"', review_studio)
+        self.assertIn("/api/actions/current", review_studio)
+        self.assertIn("test-token", review_studio)
         media_start = review_page.index('<section class="media-column">')
         audio_start = review_page.index('<section class="audio-review">')
         media_end = review_page.index("</section>", audio_start) + len("</section>")
         article_start = review_page.index("<article>")
         self.assertLess(media_start, audio_start)
         self.assertLess(media_end, article_start)
+
+    def test_deck_starts_with_missing_production_assets(self) -> None:
+        self.storyboard["project"].update({
+            "title": "Studio Test",
+            "logline": "A storyboard enters production.",
+        })
+        self.storyboard["shots"][0]["title"] = "First shot"
+        self.storyboard["shots"][0]["synopsis"] = "The opening image is still pending."
+        self.storyboard["shots"][0]["start_image"] = {
+            "output_file": "Project/images/shot-01.png"
+        }
+
+        deck = self.project / "deck"
+        run_storyboard.create_deck(self.storyboard, self.base.resolve(), deck, None)
+
+        studio = (deck / "index.html").read_text(encoding="utf-8")
+        shot_page = (deck / "shot-01.html").read_text(encoding="utf-8")
+        self.assertIn("Studio Test", studio)
+        self.assertIn("A storyboard enters production.", studio)
+        self.assertIn("0 of 1 start frames ready", studio)
+        self.assertIn("Start frame pending", studio)
+        self.assertIn("Start frame pending", shot_page)
+
+    def test_studio_summarizes_bom_and_recorded_spend(self) -> None:
+        image = self.project / "images" / "shot-01.png"
+        image.parent.mkdir()
+        image.write_bytes(b"image")
+        self.storyboard["shots"][0]["start_image"] = {
+            "output_file": "Project/images/shot-01.png"
+        }
+        self.storyboard["shots"][0]["title"] = "First shot"
+        sidecar = self.project / "clips" / "raw" / "shot-01.mp4.json"
+        sidecar.parent.mkdir(parents=True)
+        sidecar.write_text(
+            json.dumps({"usage": {"cost": 1.25}}), encoding="utf-8"
+        )
+        (self.project / "bom.md").write_text(
+            """# BOM
+
+| Scenario | Images | Video | Grand total |
+|---|---|---|---|
+| **Workhorse 1080p** (recommended) | $1 | $10 | **≈ $12.34** |
+| Budget 720p | $1 | $3 | **≈ $4.56** |
+
+| Stage | Total (est.) |
+|---|---|
+| **Wall clock, serial** | **≈ 30 min** |
+
+Pricing verified 2026-09-10.
+""",
+            encoding="utf-8",
+        )
+
+        deck = self.project / "deck"
+        run_storyboard.create_deck(self.storyboard, self.base.resolve(), deck, None)
+        studio = (deck / "index.html").read_text(encoding="utf-8")
+
+        self.assertIn("Budget desk", studio)
+        self.assertIn("≈ $12.34", studio)
+        self.assertIn("≈ $4.56", studio)
+        self.assertIn("≈ 30 min", studio)
+        self.assertIn("$1.25 across 1 recorded clip", studio)
+        self.assertIn("Pricing verified 2026-09-10", studio)
+        self.assertIn('href="../bom.md"', studio)
+
+    def test_studio_prefers_machine_readable_bom(self) -> None:
+        self.storyboard["shots"][0]["title"] = "First shot"
+        self.storyboard["shots"][0]["start_image"] = {
+            "output_file": "Project/images/shot-01.png"
+        }
+        (self.project / "bom.md").write_text(
+            """# BOM
+
+| Scenario | Grand total |
+|---|---|
+| **Workhorse 1080p** (recommended) | **≈ $99.99** |
+| Budget 720p | **≈ $88.88** |
+
+| Stage | Total (est.) |
+|---|---|
+| **Wall clock, serial** | **≈ 9 hours** |
+
+Pricing verified 2020-01-01.
+""",
+            encoding="utf-8",
+        )
+        (self.project / "bom.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "pricing_verified": "2026-09-10",
+                    "estimates": {
+                        "recommended": {"total_usd": 12.34},
+                        "budget": {"total_usd": 4.56},
+                        "serial_time": {
+                            "min_minutes": 30,
+                            "max_minutes": 30,
+                            "typical_minutes": 30,
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        deck = self.project / "deck"
+        run_storyboard.create_deck(self.storyboard, self.base.resolve(), deck, None)
+        studio = (deck / "index.html").read_text(encoding="utf-8")
+
+        self.assertIn("≈ $12.34", studio)
+        self.assertIn("≈ $4.56", studio)
+        self.assertIn("≈ 30–30 min (typ. ~30 min)", studio)
+        self.assertIn("Pricing verified 2026-09-10", studio)
+        self.assertNotIn("$99.99", studio)
+        self.assertIn('href="../bom.md"', studio)
 
 
 if __name__ == "__main__":

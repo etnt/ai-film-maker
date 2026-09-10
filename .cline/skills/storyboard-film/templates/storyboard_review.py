@@ -7,6 +7,8 @@ import json
 import math
 import os
 import secrets
+import subprocess
+import sys
 import threading
 import urllib.parse
 import webbrowser
@@ -25,6 +27,15 @@ from storyboard_audio import (
 from storyboard_media import build_shot_mix, mux_shot_video
 
 MAX_REQUEST_BYTES = 64 * 1024
+MAX_ACTION_OUTPUT = 64 * 1024
+STUDIO_ACTION_FLAGS = {
+    "validate-audio": "--validate-audio",
+    "generate-images": "--images-only",
+    "generate-dialogue": "--voices-only",
+    "render-clips": "--clips-only",
+    "build-mixes": "--audio-only",
+    "build-finals": "--mix-audio",
+}
 PATCH_FIELDS = frozenset({
     "start_seconds",
     "end_seconds",
@@ -201,10 +212,81 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         self.render_deck = render_deck
         self.review_token = token
         self.render_lock = threading.Lock()
+        self.action_lock = threading.Lock()
+        self.action_job: dict[str, Any] | None = None
         handler = lambda *args, **kwargs: ReviewRequestHandler(  # noqa: E731
             *args, directory=str(base), **kwargs
         )
         super().__init__(address, handler)
+
+    def action_status(self) -> dict[str, Any]:
+        with self.action_lock:
+            return dict(self.action_job or {"status": "idle"})
+
+    def start_action(self, action: str) -> dict[str, Any]:
+        flag = STUDIO_ACTION_FLAGS.get(action)
+        if flag is None:
+            raise ReviewRequestError(f"unknown studio action: {action}")
+        with self.action_lock:
+            if self.action_job and self.action_job.get("status") == "running":
+                raise ReviewRequestError("another studio action is already running")
+            self.action_job = {
+                "id": secrets.token_urlsafe(8),
+                "action": action,
+                "status": "running",
+                "output": "",
+            }
+            job = dict(self.action_job)
+        threading.Thread(
+            target=self._run_action,
+            args=(job["id"], action, flag),
+            daemon=True,
+        ).start()
+        return job
+
+    def _run_action(self, job_id: str, action: str, flag: str) -> None:
+        command = [
+            sys.executable,
+            str(Path(__file__).resolve().with_name("run_storyboard.py")),
+            "--storyboard", str(self.storyboard_path),
+            "--base-dir", str(self.base),
+            flag,
+        ]
+        if self.selected:
+            command.extend(("--shots", ",".join(sorted(self.selected))))
+        try:
+            result = subprocess.run(
+                command,
+                cwd=self.base,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                check=False,
+            )
+            output = result.stdout[-MAX_ACTION_OUTPUT:]
+            status = "succeeded" if result.returncode == 0 else "failed"
+            if result.returncode == 0:
+                with self.render_lock:
+                    storyboard = json.loads(
+                        self.storyboard_path.read_text(encoding="utf-8")
+                    )
+                    self.render_deck(
+                        storyboard,
+                        self.base,
+                        self.deck_dir,
+                        self.selected,
+                        review_token=self.review_token,
+                    )
+        except Exception as exc:
+            output = str(exc)
+            status = "failed"
+        with self.action_lock:
+            if self.action_job and self.action_job.get("id") == job_id:
+                self.action_job.update({
+                    "action": action,
+                    "status": status,
+                    "output": output,
+                })
 
 
 class ReviewRequestHandler(SimpleHTTPRequestHandler):
@@ -225,14 +307,51 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(encoded)
 
+    def _authorized(self) -> bool:
+        if self.headers.get("X-Review-Token") == self.server.review_token:
+            return True
+        self._json(HTTPStatus.FORBIDDEN, {"error": "invalid review token"})
+        return False
+
+    def do_GET(self) -> None:
+        if urllib.parse.urlparse(self.path).path == "/api/actions/current":
+            if self._authorized():
+                self._json(HTTPStatus.OK, self.server.action_status())
+            return
+        super().do_GET()
+
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/actions":
+            if not self._authorized():
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            if length <= 0 or length > MAX_REQUEST_BYTES:
+                self._json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {"error": "invalid request size"},
+                )
+                return
+            try:
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict) or set(payload) != {"action"} \
+                        or not isinstance(payload["action"], str):
+                    raise ReviewRequestError(
+                        "request must contain exactly one string action"
+                    )
+                job = self.server.start_action(payload["action"])
+                self._json(HTTPStatus.ACCEPTED, job)
+            except (ReviewRequestError, json.JSONDecodeError) as exc:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
         prefix = "/api/shots/"
         if not parsed.path.startswith(prefix) or not parsed.path.endswith("/remix"):
             self._json(HTTPStatus.NOT_FOUND, {"error": "unknown endpoint"})
             return
-        if self.headers.get("X-Review-Token") != self.server.review_token:
-            self._json(HTTPStatus.FORBIDDEN, {"error": "invalid review token"})
+        if not self._authorized():
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -287,12 +406,7 @@ def serve_review_deck(*, storyboard_path: Path, base: Path, deck_dir: Path,
     render_deck(
         storyboard, base, deck_dir, selected, review_token=token
     )
-    shots = [
-        shot for shot in storyboard.get("shots", [])
-        if not selected or shot.get("id") in selected
-    ]
-    first_page = deck_dir / f"{shots[0]['id']}.html"
-    relative_page = first_page.relative_to(base).as_posix()
+    relative_page = (deck_dir / "index.html").relative_to(base).as_posix()
     server = StoryboardReviewServer(
         ("127.0.0.1", port),
         storyboard_path=storyboard_path,

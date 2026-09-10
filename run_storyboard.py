@@ -41,6 +41,7 @@ import html
 import json
 import mimetypes
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -284,6 +285,409 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
     )
 
 
+def _deck_file_ready(base: Path, value: object) -> bool:
+    return isinstance(value, str) and bool(value) and (base / value).is_file()
+
+
+def _studio_shot_state(shot: dict, base: Path) -> dict[str, object]:
+    dialogue = shot.get("dialogue", [])
+    audio = shot.get("audio", {})
+    dialogue_ready = sum(
+        _deck_file_ready(base, line.get("output_file"))
+        and (base / line["output_file"]).with_suffix(".json").is_file()
+        for line in dialogue
+    )
+    layers = []
+    if audio.get("ambience_file"):
+        layers.append(audio["ambience_file"])
+    layers.extend(
+        entry.get("file") for entry in audio.get("sfx", []) if entry.get("file")
+    )
+    return {
+        "image": _deck_file_ready(base, shot.get("start_image", {}).get("output_file")),
+        "dialogue_ready": dialogue_ready,
+        "dialogue_total": len(dialogue),
+        "clip": _deck_file_ready(base, shot.get("video", {}).get("output_file")),
+        "layers_ready": sum(_deck_file_ready(base, value) for value in layers),
+        "layers_total": len(layers),
+        "mix": _deck_file_ready(base, audio.get("mix_file")),
+        "final": _deck_file_ready(base, audio.get("output_file")),
+    }
+
+
+def _studio_bom_panel(storyboard: dict, base: Path, deck_dir: Path) -> str:
+    bom_path = deck_dir.parent / "bom.md"
+    bom_data_path = deck_dir.parent / "bom.json"
+    if not bom_path.is_file() and not bom_data_path.is_file():
+        return ""
+    try:
+        bom = bom_path.read_text(encoding="utf-8") if bom_path.is_file() else ""
+    except OSError:
+        bom = ""
+
+    def clean_cell(value: str) -> str:
+        return re.sub(r"[`*]", "", value).strip()
+
+    recommended = "Not specified"
+    budget = "Not specified"
+    serial_time = "Not specified"
+    for line in bom.splitlines():
+        cells = [clean_cell(cell) for cell in line.strip().strip("|").split("|")]
+        if len(cells) >= 2 and "Workhorse" in cells[0]:
+            recommended = cells[-1]
+        elif len(cells) >= 2 and cells[0].startswith("Budget"):
+            budget = cells[-1]
+        elif len(cells) >= 2 and cells[0] == "Wall clock, serial":
+            serial_time = cells[-1]
+
+    verified = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", bom)
+    verified_text = verified.group(1) if verified else "Date not recorded"
+    try:
+        bom_data = json.loads(bom_data_path.read_text(encoding="utf-8"))
+        estimates = bom_data["estimates"]
+        json_values = (
+            estimates["recommended"]["total_usd"],
+            estimates["budget"]["total_usd"],
+            estimates["serial_time"]["min_minutes"],
+            estimates["serial_time"]["max_minutes"],
+            estimates["serial_time"]["typical_minutes"],
+            bom_data["pricing_verified"],
+        )
+        if (
+            bom_data.get("schema_version") == 1
+            and all(
+                isinstance(value, (int, float)) and not isinstance(value, bool)
+                for value in json_values[:-1]
+            )
+            and isinstance(json_values[-1], str)
+            and re.fullmatch(r"20\d{2}-\d{2}-\d{2}", json_values[-1])
+        ):
+            recommended = f"≈ ${json_values[0]:.2f}"
+            budget = f"≈ ${json_values[1]:.2f}"
+            serial_time = (
+                f"≈ {json_values[2]:g}–{json_values[3]:g} min "
+                f"(typ. ~{json_values[4]:g} min)"
+            )
+            verified_text = json_values[-1]
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, AttributeError):
+        pass
+
+    actual_cost = 0.0
+    actual_count = 0
+    for shot in storyboard.get("shots", []):
+        output = shot.get("video", {}).get("output_file")
+        if not isinstance(output, str):
+            continue
+        sidecar = Path(str(base / output) + ".json")
+        try:
+            metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+            cost = metadata.get("usage", {}).get("cost")
+            if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                actual_cost += float(cost)
+                actual_count += 1
+        except (OSError, json.JSONDecodeError, AttributeError):
+            continue
+
+    actual = (
+        f"${actual_cost:.2f} across {actual_count} recorded clip"
+        f'{"s" if actual_count != 1 else ""}'
+        if actual_count else "No recorded generation charges yet"
+    )
+    document_path = bom_path if bom_path.is_file() else bom_data_path
+    bom_url = deck_asset_url(document_path, deck_dir)
+    link_label = "Open full BOM" if bom_path.is_file() else "Open BOM data"
+    return (
+        '<section class="budget-desk" aria-labelledby="budget-title">'
+        '<div class="section-head"><div><div class="eyebrow">Planning &amp; spend</div>'
+        '<h2 id="budget-title">Budget desk</h2></div>'
+        f'<a class="document-link" href="{bom_url}" target="_blank" rel="noopener">'
+        f'{link_label} <span>&#8599;</span></a></div>'
+        '<div class="budget-grid">'
+        f'<div><span>Recommended estimate</span><strong>{html.escape(recommended)}</strong></div>'
+        f'<div><span>Budget estimate</span><strong>{html.escape(budget)}</strong></div>'
+        f'<div><span>Serial production time</span><strong>{html.escape(serial_time)}</strong></div>'
+        f'<div><span>Recorded API spend</span><strong>{html.escape(actual)}</strong></div>'
+        '</div>'
+        f'<p class="budget-note">Pricing verified {html.escape(verified_text)}. '
+        'Estimates include the BOM retake allowance; recorded spend uses available '
+        '<code>usage.cost</code> sidecars and may be incomplete.</p></section>'
+    )
+
+
+def create_studio_index(storyboard: dict, base: Path, deck_dir: Path,
+                        shots: list[dict],
+                        review_token: str | None = None) -> Path:
+    project = storyboard.get("project", {})
+    title = str(project.get("title", "Untitled storyboard"))
+    logline = str(project.get("logline", ""))
+    states = [(shot, _studio_shot_state(shot, base)) for shot in shots]
+    shot_count = len(shots)
+    image_count = sum(bool(state["image"]) for _, state in states)
+    dialogue_ready = sum(int(state["dialogue_ready"]) for _, state in states)
+    dialogue_total = sum(int(state["dialogue_total"]) for _, state in states)
+    clip_count = sum(bool(state["clip"]) for _, state in states)
+    layer_ready = sum(int(state["layers_ready"]) for _, state in states)
+    layer_total = sum(int(state["layers_total"]) for _, state in states)
+    mix_count = sum(bool(state["mix"]) for _, state in states)
+    final_count = sum(bool(state["final"]) for _, state in states)
+    completion = round(final_count * 100 / shot_count) if shot_count else 0
+    storyboard_path = deck_dir.parent / "storyboard.json"
+    try:
+        storyboard_arg = storyboard_path.relative_to(base).as_posix()
+    except ValueError:
+        storyboard_arg = str(storyboard_path)
+    command_root = f"python3 run_storyboard.py --storyboard {storyboard_arg}"
+
+    def stage(number: str, name: str, detail: str, count: str,
+              command: str, ready: bool, action: str | None = None,
+              action_label: str = "Run action", confirm: bool = False) -> str:
+        state = "ready" if ready else "active"
+        state_label = "Complete" if ready else "Next action"
+        action_button = ""
+        if review_token is not None and action is not None:
+            confirm_value = "true" if confirm else "false"
+            action_button = (
+                f'<button class="action-button" type="button" '
+                f'data-action="{html.escape(action, quote=True)}" '
+                f'data-confirm="{confirm_value}">{html.escape(action_label)}</button>'
+            )
+        return (
+            f'<li class="stage {state}"><div class="stage-number">{number}</div>'
+            f'<div class="stage-copy"><div class="stage-heading"><h3>{html.escape(name)}</h3>'
+            f'<span>{state_label}</span></div><p>{html.escape(detail)}</p>'
+            f'<strong>{html.escape(count)}</strong><code>{html.escape(command)}</code>'
+            f'{action_button}</div></li>'
+        )
+
+    stages = "".join((
+        stage("01", "Review the board", "Read the sequence, dialogue, and authored cues before spending generation time.",
+              f"{shot_count} shots planned", f"{command_root} --validate-audio", True,
+              "validate-audio", "Validate audio"),
+        stage("02", "Build the visual anchors", "Generate reference sheets and the opening frame that defines each shot.",
+              f"{image_count} of {shot_count} start frames ready", f"{command_root} --images-only",
+              image_count == shot_count, "generate-images", "Generate frames", True),
+        stage("03", "Produce dialogue", "Render character performances, then verify timing and voice continuity.",
+              f"{dialogue_ready} of {dialogue_total} dialogue lines ready", f"{command_root} --voices-only",
+              dialogue_ready == dialogue_total, "generate-dialogue", "Generate dialogue"),
+        stage("04", "Render shot motion", "Turn approved start frames into silent raw clips before final sound assembly.",
+              f"{clip_count} of {shot_count} raw clips ready", f"{command_root} --clips-only",
+              clip_count == shot_count, "render-clips", "Render raw clips", True),
+          stage("05", "Prepare ambience and Foley", "Source ambience, generate isolated Foley candidates, and promote only human-approved takes.",
+              f"{layer_ready} of {layer_total} configured sound layers ready",
+              "python3 generate_foley.py --help / python3 approve_foley.py --help",
+              layer_total > 0 and layer_ready == layer_total),
+          stage("06", "Build the soundtrack", "Place dialogue, ambience, and approved Foley into exact-duration shot mixes.",
+              f"{mix_count} of {shot_count} shot mixes ready", f"{command_root} --audio-only",
+              mix_count == shot_count, "build-mixes", "Build mixes"),
+          stage("07", "Fine-tune and finish", "Review lip sync, timing, gain, space, and final picture shot by shot.",
+              f"{final_count} of {shot_count} final clips ready", f"{command_root} --review-deck",
+              final_count == shot_count, "build-finals", "Build final clips"),
+    ))
+
+    shot_cards = []
+    for index, (shot, state) in enumerate(states, 1):
+        image_value = shot.get("start_image", {}).get("output_file")
+        if state["image"] and isinstance(image_value, str):
+            image = (
+                f'<img src="{deck_asset_url(base / image_value, deck_dir)}" '
+                f'alt="Start frame for {html.escape(str(shot.get("title", shot["id"])))}">'
+            )
+        else:
+            image = '<div class="frame-missing"><span>Start frame pending</span></div>'
+        indicators = (
+            ("Frame", bool(state["image"])),
+            ("Dialogue", int(state["dialogue_ready"]) == int(state["dialogue_total"])),
+            ("Raw clip", bool(state["clip"])),
+            ("Sound", int(state["layers_total"]) > 0
+             and int(state["layers_ready"]) == int(state["layers_total"])),
+            ("Mix", bool(state["mix"])),
+            ("Final", bool(state["final"])),
+        )
+        status_html = "".join(
+            f'<span class="status {"ready" if ready else "pending"}">'
+            f'<i></i>{html.escape(label)}</span>' for label, ready in indicators
+        )
+        shot_cards.append(
+            f'<article class="shot-card" id="{html.escape(str(shot["id"]), quote=True)}">'
+            f'<a class="shot-frame" href="{urllib.parse.quote(str(shot["id"]))}.html">{image}</a>'
+            f'<div class="shot-body"><div class="shot-kicker">Shot {index:02d}</div>'
+            f'<h3>{html.escape(str(shot.get("title", shot["id"])))}</h3>'
+            f'<p>{html.escape(str(shot.get("synopsis", "")))}</p>'
+            f'<div class="shot-status">{status_html}</div>'
+            f'<a class="review-link" href="{urllib.parse.quote(str(shot["id"]))}.html">Open shot review <span>&#8594;</span></a>'
+            '</div></article>'
+        )
+
+    storyboard_link = ""
+    storyboard_doc = project.get("storyboard_doc")
+    if isinstance(storyboard_doc, str) and (base / storyboard_doc).is_file():
+        storyboard_link = (
+            f'<a href="{deck_asset_url(base / storyboard_doc, deck_dir)}">Storyboard document</a>'
+        )
+    bom_panel = _studio_bom_panel(storyboard, base, deck_dir)
+    action_panel = ""
+    action_script = ""
+    if review_token is not None:
+        action_panel = (
+            '<aside class="action-panel" aria-live="polite">'
+            '<div><strong id="action-title">Studio controls ready</strong>'
+            '<span id="action-status">Choose an action from the production path.</span></div>'
+            '<button id="action-refresh" type="button" hidden>Refresh status</button>'
+            '<pre id="action-output" hidden></pre></aside>'
+        )
+        token_json = json.dumps(review_token)
+        action_script = f"""<script>
+const studioToken = {token_json};
+const actionButtons = [...document.querySelectorAll('.action-button')];
+const actionTitle = document.querySelector('#action-title');
+const actionStatus = document.querySelector('#action-status');
+const actionOutput = document.querySelector('#action-output');
+const refreshButton = document.querySelector('#action-refresh');
+let pollTimer;
+
+function presentJob(job) {{
+    const running = job.status === 'running';
+    actionButtons.forEach((button) => {{ button.disabled = running; }});
+    if (job.status === 'idle') return;
+    actionTitle.textContent = job.action.replaceAll('-', ' ');
+    actionStatus.textContent = running ? 'Running. This page can remain open.' :
+        job.status === 'succeeded' ? 'Completed successfully.' : 'Action failed.';
+    if (job.output) {{
+        actionOutput.hidden = false;
+        actionOutput.textContent = job.output;
+    }}
+    refreshButton.hidden = job.status !== 'succeeded';
+}}
+
+async function fetchStatus() {{
+    const response = await fetch('/api/actions/current', {{
+        headers: {{'X-Review-Token': studioToken}},
+    }});
+    const job = await response.json();
+    if (!response.ok) throw new Error(job.error || `HTTP ${{response.status}}`);
+    presentJob(job);
+    if (job.status === 'running') pollTimer = setTimeout(fetchStatus, 1000);
+}}
+
+actionButtons.forEach((button) => button.addEventListener('click', async () => {{
+    if (button.dataset.confirm === 'true' &&
+            !confirm(`${{button.textContent}} may use paid generation APIs. Continue?`)) return;
+    clearTimeout(pollTimer);
+    actionButtons.forEach((item) => {{ item.disabled = true; }});
+    actionTitle.textContent = button.textContent;
+    actionStatus.textContent = 'Starting...';
+    actionOutput.hidden = true;
+    try {{
+        const response = await fetch('/api/actions', {{
+            method: 'POST',
+            headers: {{'Content-Type': 'application/json', 'X-Review-Token': studioToken}},
+            body: JSON.stringify({{action: button.dataset.action}}),
+        }});
+        const job = await response.json();
+        if (!response.ok) throw new Error(job.error || `HTTP ${{response.status}}`);
+        presentJob(job);
+        pollTimer = setTimeout(fetchStatus, 500);
+    }} catch (error) {{
+        actionTitle.textContent = 'Action could not start';
+        actionStatus.textContent = error.message;
+        actionButtons.forEach((item) => {{ item.disabled = false; }});
+    }}
+}}));
+refreshButton.addEventListener('click', () => location.reload());
+fetchStatus().catch((error) => {{ actionStatus.textContent = error.message; }});
+</script>"""
+    page = f"""<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{html.escape(title)} - Production Studio</title>
+    <style>
+        :root {{ color-scheme: dark; font-family: "Avenir Next", Avenir, sans-serif; --ink: #e8f1ff; --dim: #84a8c3; --line: #244664; --cyan: #61d0e6; --gold: #d6a84b; --green: #70d49b; }}
+        * {{ box-sizing: border-box; }}
+        body {{ margin: 0; min-height: 100vh; color: var(--ink); background: #061426; background-image: linear-gradient(135deg, #0b2744 0%, #061426 58%, #020914 100%); }}
+        a {{ color: inherit; }}
+        header, main, footer {{ width: min(1460px, calc(100% - 48px)); margin-inline: auto; }}
+        header {{ display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 36px; align-items: end; min-height: 250px; padding: 52px 0 34px; border-bottom: 1px solid var(--line); }}
+        .eyebrow, .shot-kicker {{ color: var(--cyan); font-size: 0.72rem; font-weight: 800; text-transform: uppercase; }}
+        h1 {{ max-width: 980px; margin: 10px 0 14px; font: 600 clamp(2.4rem, 6vw, 5.5rem)/0.98 Georgia, serif; }}
+        .logline {{ max-width: 900px; margin: 0; color: #bfd4e5; font: 1.04rem/1.62 Georgia, serif; }}
+        .completion {{ width: 180px; border-left: 1px solid var(--line); padding-left: 28px; }}
+        .completion strong {{ display: block; color: var(--cyan); font: 600 3.2rem/1 Georgia, serif; }}
+        .completion span {{ display: block; margin-top: 8px; color: var(--dim); font-size: 0.78rem; text-transform: uppercase; }}
+        main {{ padding: 38px 0 72px; }}
+        .section-head {{ display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 18px; }}
+        h2 {{ margin: 0; font: 600 1.7rem Georgia, serif; }}
+        .section-head p {{ max-width: 620px; margin: 0; color: var(--dim); line-height: 1.5; }}
+        .workflow {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 0 58px; padding: 0; border-top: 1px solid var(--line); border-left: 1px solid var(--line); list-style: none; }}
+        .stage {{ display: grid; grid-template-columns: 44px 1fr; min-height: 230px; padding: 22px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: #081d31cc; }}
+        .stage-number {{ color: #557893; font: 0.76rem "SFMono-Regular", Consolas, monospace; }}
+        .stage-heading {{ display: flex; justify-content: space-between; gap: 12px; align-items: start; }}
+        .stage h3 {{ margin: 0; font: 600 1.08rem Georgia, serif; }}
+        .stage-heading span {{ color: var(--gold); font-size: 0.68rem; font-weight: 800; text-transform: uppercase; }}
+        .stage.ready .stage-heading span {{ color: var(--green); }}
+        .stage p {{ min-height: 64px; margin: 14px 0; color: #9dbbd0; font-size: 0.85rem; line-height: 1.5; }}
+        .stage strong {{ display: block; color: #d8e9f6; font-size: 0.78rem; }}
+        code {{ display: block; margin-top: 14px; overflow-wrap: anywhere; color: #79cfe2; font: 0.69rem/1.5 "SFMono-Regular", Consolas, monospace; }}
+        .action-button, #action-refresh {{ min-height: 38px; margin-top: 14px; padding: 8px 12px; color: #04111e; font-weight: 800; background: var(--cyan); border: 0; cursor: pointer; }}
+        .action-button:disabled {{ cursor: wait; opacity: 0.5; }}
+        .action-panel {{ display: flex; align-items: center; justify-content: space-between; gap: 18px; margin: 0 0 42px; padding: 14px 18px; border: 1px solid #315b7c; background: #04111e; }}
+        .action-panel div {{ display: grid; gap: 4px; }} .action-panel strong {{ color: var(--cyan); text-transform: capitalize; }}
+        .action-panel span {{ color: var(--dim); font-size: 0.8rem; }}
+        .action-panel pre {{ max-width: 52%; max-height: 120px; margin: 0; padding: 8px 12px; overflow: auto; color: #bcd4e5; background: #020914; font: 0.68rem/1.4 "SFMono-Regular", Consolas, monospace; white-space: pre-wrap; }}
+        #action-refresh {{ margin: 0; }}
+        .budget-desk {{ margin: 0 0 58px; padding: 24px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }}
+        .budget-desk .section-head {{ align-items: center; }} .budget-desk .eyebrow {{ margin-bottom: 7px; }}
+        .document-link {{ color: var(--cyan); font-size: 0.76rem; font-weight: 800; text-decoration: none; text-transform: uppercase; }}
+        .budget-grid {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }}
+        .budget-grid > div {{ min-height: 116px; padding: 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: #081d31; }}
+        .budget-grid span {{ display: block; color: var(--dim); font-size: 0.7rem; text-transform: uppercase; }}
+        .budget-grid strong {{ display: block; margin-top: 13px; color: #e8f1ff; font: 600 1.25rem/1.25 Georgia, serif; }}
+        .budget-note {{ margin: 13px 0 0; color: #7897ae; font-size: 0.72rem; line-height: 1.5; }}
+        .budget-note code {{ display: inline; margin: 0; }}
+        .shots {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }}
+        .shot-card {{ min-width: 0; border: 1px solid var(--line); background: #081d31; }}
+        .shot-frame {{ display: block; aspect-ratio: 16 / 9; overflow: hidden; background: #020914; }}
+        .shot-frame img {{ width: 100%; height: 100%; object-fit: cover; transition: transform 240ms ease; }}
+        .shot-frame:hover img {{ transform: scale(1.025); }}
+        .frame-missing {{ display: grid; width: 100%; height: 100%; place-items: center; background-image: linear-gradient(135deg, transparent 49.7%, #17354d 50%, transparent 50.3%); }}
+        .frame-missing span {{ color: #66869e; font-size: 0.76rem; text-transform: uppercase; }}
+        .shot-body {{ padding: 18px; }}
+        .shot-card h3 {{ margin: 6px 0 9px; font: 600 1.35rem Georgia, serif; }}
+        .shot-card p {{ min-height: 62px; margin: 0 0 16px; color: #9dbbd0; font-size: 0.82rem; line-height: 1.5; }}
+        .shot-status {{ display: flex; flex-wrap: wrap; gap: 7px 12px; padding-top: 13px; border-top: 1px solid #18364e; }}
+        .status {{ display: inline-flex; align-items: center; gap: 6px; color: #6f8da4; font-size: 0.69rem; }}
+        .status i {{ width: 7px; height: 7px; border-radius: 50%; background: #486276; }}
+        .status.ready {{ color: #a8d9bd; }} .status.ready i {{ background: var(--green); }}
+        .review-link {{ display: flex; justify-content: space-between; margin-top: 18px; color: var(--cyan); font-size: 0.78rem; font-weight: 800; text-decoration: none; text-transform: uppercase; }}
+        footer {{ display: flex; justify-content: space-between; gap: 20px; padding: 22px 0 34px; color: var(--dim); border-top: 1px solid var(--line); font-size: 0.76rem; }}
+        footer a {{ color: var(--cyan); text-decoration: none; }}
+        @media (max-width: 1000px) {{ .workflow, .shots, .budget-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+        @media (max-width: 680px) {{ header {{ grid-template-columns: 1fr; min-height: 0; padding-top: 34px; }} .completion {{ width: auto; border-left: 0; border-top: 1px solid var(--line); padding: 20px 0 0; }} .workflow, .shots, .budget-grid {{ grid-template-columns: 1fr; }} .section-head, footer, .action-panel {{ align-items: start; flex-direction: column; }} .action-panel pre {{ max-width: 100%; width: 100%; }} header, main, footer {{ width: min(100% - 28px, 1460px); }} }}
+    </style>
+</head>
+<body>
+    <header>
+        <div><div class="eyebrow">Production studio / {shot_count} shots</div><h1>{html.escape(title)}</h1><p class="logline">{html.escape(logline)}</p></div>
+        <div class="completion"><strong>{completion}%</strong><span>Final clips ready<br>{final_count} of {shot_count}</span></div>
+    </header>
+    <main>
+        <section aria-labelledby="workflow-title"><div class="section-head"><h2 id="workflow-title">Production path</h2><p>Move from the approved storyboard through picture, performance, sound, and final shot review. Each stage reflects files currently available in the project.</p></div><ol class="workflow">{stages}</ol></section>
+        {action_panel}
+        {bom_panel}
+        <section aria-labelledby="shots-title"><div class="section-head"><h2 id="shots-title">Shot floor</h2><p>Open any shot to inspect its frame, prompt, dialogue, sound layers, lip sync, and final render.</p></div><div class="shots">{"".join(shot_cards)}</div></section>
+    </main>
+    <footer><span>Generated from storyboard.json / refresh with --create-deck</span><span>{storyboard_link}</span></footer>
+    {action_script}
+</body>
+</html>
+"""
+    output = deck_dir / "index.html"
+    output.write_text(page, encoding="utf-8")
+    log(f"studio page saved: {output}")
+    return output
+
+
 def play_storyboard(storyboard: dict, base: Path,
                     selected: set[str] | None) -> None:
     """Table read-through: print the storyboard shot by shot — synopsis,
@@ -351,7 +755,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
                 selected: set[str] | None,
                 review_token: str | None = None) -> None:
         """Create one navigable HTML page per shot using its start image and
-        video prompt. Honors --shots and requires start images to exist."""
+    video prompt, plus a production index. Honors --shots."""
         shots = [shot for shot in storyboard["shots"]
                          if not selected or shot["id"] in selected]
         if not shots:
@@ -361,15 +765,20 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         project_title = storyboard.get("project", {}).get(
                 "title", "Untitled storyboard")
 
+        studio_page = create_studio_index(
+            storyboard, base, deck_dir, shots, review_token)
+
         for index, shot in enumerate(shots):
                 image_path = base / shot["start_image"]["output_file"]
-                if not image_path.exists():
-                        die(f"start image missing for deck: {image_path} "
-                                "(generate images first)")
 
                 video_cfg = shot["video"]
                 prompt = read_prompt_file(base / video_cfg["prompt_file"])
-                image_url = deck_asset_url(image_path, deck_dir)
+                image_media = (
+                        f'<figure><img src="{deck_asset_url(image_path, deck_dir)}" '
+                        f'alt="Start frame for {html.escape(shot["title"])}"></figure>'
+                        if image_path.is_file()
+                        else '<div class="missing-frame"><span>Start frame pending</span></div>'
+                )
                 previous_href = (urllib.parse.quote(f"{shots[index - 1]['id']}.html")
                                                  if index > 0 else None)
                 next_href = (urllib.parse.quote(f"{shots[index + 1]['id']}.html")
@@ -425,6 +834,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
             display: block; width: 100%; max-height: calc(100vh - 156px); object-fit: contain;
             border: 1px solid #315b7c; background: #020914; box-shadow: 0 24px 70px #0009;
         }}
+        .missing-frame {{ display: grid; min-height: min(70vh, 720px); place-items: center; color: #66869e; border: 1px solid #315b7c; background: #020914; text-transform: uppercase; }}
         article {{ padding: 6px 0 48px; }}
         .shot-id {{ color: #57c4df; font-size: 0.78rem; font-weight: 800; text-transform: uppercase; }}
         h1 {{ margin: 8px 0 10px; font: 600 clamp(2rem, 5vw, 4.5rem)/1.02 Georgia, serif; }}
@@ -478,11 +888,11 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
 <body>
     <header>
         <div class="project">{html.escape(project_title)}</div>
-        <nav aria-label="Shot navigation">{previous_link}{next_link}</nav>
+        <nav aria-label="Shot navigation"><a href="index.html">Studio</a>{previous_link}{next_link}</nav>
     </header>
     <main>
         <section class="media-column">
-            <figure><img src="{image_url}" alt="Start frame for {html.escape(shot['title'])}"></figure>
+            {image_media}
             {audio_section}
         </section>
         <article>
@@ -502,8 +912,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
                 output_path.write_text(page, encoding="utf-8")
                 log(f"deck page saved: {output_path}")
 
-        first_page = deck_dir / f"{shots[0]['id']}.html"
-        log(f"deck ready: {first_page}")
+        log(f"deck ready: {studio_page}")
 
 
 def sniff_image_mime(raw: bytes) -> str | None:
@@ -874,9 +1283,9 @@ def main(argv: list[str] | None = None) -> None:
                              "each shot's video prompt) for review, then exit; "
                              "nothing is generated and no API key is needed")
     parser.add_argument("--create-deck", action="store_true",
-                        help="create a dark blue HTML review deck in the "
-                             "storyboard project's deck/ directory, then exit; "
-                             "requires existing start images but no API key")
+                        help="create an HTML production studio and shot review "
+                            "deck in the storyboard project's deck/ directory, "
+                            "then exit; no generated media or API key required")
     parser.add_argument("--review-deck", action="store_true",
                         help="serve an editable local audio review deck that can "
                              "save, remix, and refresh final shot videos")

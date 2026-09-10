@@ -60,8 +60,9 @@ source text into a complete production package in a project directory
    per shot. Prompt craft follows the vendored sibling skills `video` and
    `image` (dramaturgy, camera vocabulary, model-specific syntax) from
    `vendor/visual-skills`.
-3. **`bom.md`** — model choices, durations and a cost/time estimate including
-   a retake allowance, verified against the live OpenRouter Models API.
+3. **`bom.json` + `bom.md`** — canonical machine-readable model choices and
+  cost/time estimates, plus the corresponding human-readable report. Both
+  include a retake allowance and live OpenRouter Models API verification.
 
 At any point you can audit the result at zero cost with a table read-through:
 
@@ -326,8 +327,20 @@ Project/
 
 Every mix and final clip has a fingerprint sidecar. Reuse requires matching
 inputs and a successful `ffprobe` stream/duration check, so interrupted or
-corrupt artifacts are rebuilt. `--create-deck` shows each line's character,
-voice ID, start time, dialogue cache state, playable mix, and final-clip status.
+corrupt artifacts are rebuilt. `--create-deck` creates `Project/deck/index.html`,
+a production-studio overview that is useful as soon as the external storyboard
+exists. It derives progress from the actual project files, lays out the path
+through visual anchors, dialogue, raw clips, ambience and reviewed Foley,
+mixing, and final review, and links to every shot page. Missing media appears as
+pending work instead of preventing the deck from opening. Each shot page shows
+its prompt, voice and timing details, playable layers and mix, final-clip
+status, and a link back to the studio overview.
+
+When the project contains `bom.json` (or a legacy `bom.md`), the studio also shows a compact Budget desk
+with the recommended and budget grand totals, serial production-time estimate,
+pricing verification date, and a link to the full BOM. Recorded raw-clip
+`usage.cost` values are summed separately so estimates are never confused with
+the partial actual spend captured by available sidecars.
 
 Generate a blinded quality/performance comparison between Raven's upstream
 profile and the four-step production candidate with one or more explicitly
@@ -375,9 +388,18 @@ python3 run_storyboard.py \
   --review-deck
 ```
 
-The review deck provides individual players plus gain, start/end, room size,
-reverb amount, distance, position, and wall material controls for dialogue,
-ambience, and SFX.
+The browser opens on the production-studio overview. When served with
+`--review-deck`, its workflow cards can validate audio, generate start frames,
+generate dialogue, render raw clips, build mixes, and mux final clips directly.
+Only one allowlisted action runs at a time; the page shows its captured output
+and refreshes artifact-derived status after completion. Actions that can invoke
+paid image or video APIs require browser confirmation. Foley candidate review
+and promotion remain manual so generated sounds cannot enter production without
+human approval.
+
+Open a shot from the shot floor to use individual players plus gain, start/end,
+room size, reverb amount, distance, position, and wall material controls for
+dialogue, ambience, and SFX.
 **Render mix** validates the edited values, rebuilds
 the existing FFmpeg mix and final clip, writes the accepted settings to the
 storyboard atomically, and reloads the video in place. The server binds only to

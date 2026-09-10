@@ -12,6 +12,7 @@ from storyboard_review import (
     ReviewRequestError,
     StoryboardReviewServer,
     apply_review_patch,
+    serve_review_deck,
 )
 
 
@@ -206,6 +207,119 @@ class StoryboardReviewTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, 403)
         raised.exception.close()
+
+    def test_studio_action_uses_allowlisted_cli_and_refreshes_deck(self) -> None:
+        completed = threading.Event()
+        render_deck = mock.Mock(side_effect=lambda *args, **kwargs: completed.set())
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected={"shot-01"},
+            render_deck=render_deck,
+            token="test-token",
+        )
+
+        with mock.patch(
+            "storyboard_review.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout="Audio validation passed"),
+        ) as run:
+            job = server.start_action("validate-audio")
+            self.assertTrue(completed.wait(1))
+
+        status = server.action_status()
+        self.assertEqual(job["status"], "running")
+        self.assertEqual(status["status"], "succeeded")
+        self.assertIn("Audio validation passed", status["output"])
+        command = run.call_args.args[0]
+        self.assertIn("--validate-audio", command)
+        self.assertEqual(command[-2:], ["--shots", "shot-01"])
+        render_deck.assert_called_once()
+        server.server_close()
+
+    def test_studio_action_rejects_unknown_and_concurrent_jobs(self) -> None:
+        release = threading.Event()
+        started = threading.Event()
+
+        def wait_for_release(*args, **kwargs):
+            started.set()
+            release.wait(1)
+            return SimpleNamespace(returncode=0, stdout="done")
+
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(),
+            token="test-token",
+        )
+        with self.assertRaises(ReviewRequestError):
+            server.start_action("run-anything")
+        with mock.patch("storyboard_review.subprocess.run", side_effect=wait_for_release):
+            server.start_action("generate-images")
+            self.assertTrue(started.wait(1))
+            with self.assertRaises(ReviewRequestError):
+                server.start_action("render-clips")
+            release.set()
+        server.server_close()
+
+    def test_studio_action_endpoint_rejects_arbitrary_command(self) -> None:
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(),
+            token="test-token",
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/api/actions",
+                data=json.dumps({"action": "run-anything"}).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Review-Token": "test-token",
+                },
+            )
+            with mock.patch("storyboard_review.subprocess.run") as run, \
+                    self.assertRaises(urllib.error.HTTPError) as raised:
+                urllib.request.urlopen(request)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        self.assertEqual(raised.exception.code, 400)
+        raised.exception.close()
+        run.assert_not_called()
+
+    def test_review_deck_opens_studio_index(self) -> None:
+        fake_server = mock.Mock()
+        fake_server.server_port = 8765
+        render_deck = mock.Mock()
+
+        with mock.patch("storyboard_review.StoryboardReviewServer", return_value=fake_server), \
+                mock.patch("storyboard_review.webbrowser.open") as open_browser:
+            serve_review_deck(
+                storyboard_path=self.storyboard_path,
+                base=self.base,
+                deck_dir=self.deck,
+                selected=None,
+                render_deck=render_deck,
+                port=8765,
+            )
+
+        render_deck.assert_called_once()
+        open_browser.assert_called_once_with(
+            "http://127.0.0.1:8765/Project/deck/index.html"
+        )
 
 
 if __name__ == "__main__":

@@ -89,11 +89,13 @@ sized to the speech. Record the checked date next to the prices you use.
 copies of the value in sync: the prompt's `Duration:` line, `video.duration`
 in `storyboard.json`, and the `command` field. Then re-cost the BOM.
 
-## Stage 5 — BOM (`bom.md`)
+## Stage 5 — BOM (`bom.json` + `bom.md`)
 
-Per-shot line items + totals with a retake allowance; template in
-`cost-bom.md`. Also estimate wall-clock time (image seconds + clip minutes +
-polling). If the user only asked for estimates, stop here.
+Write the typed, machine-readable values to canonical `bom.json`, then render
+the same per-shot line items, totals, retake allowance, and wall-clock estimate
+as `bom.md`; schema and template are in `cost-bom.md`. Consumers must read the
+JSON and must not scrape Markdown. If the user only asked for estimates, stop
+here.
 
 ## Stage 6 — Generate
 
