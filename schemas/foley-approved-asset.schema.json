@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-film-maker.local/schemas/foley-approved-asset.schema.json",
+  "title": "Approved Foley Asset Provenance",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "approved_at", "reviewer", "source", "selection", "edit", "normalization", "output", "provenance_fingerprint"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "approved_at": {"type": "string", "format": "date-time"},
+    "reviewer": {"type": "string", "minLength": 1},
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["candidate_path", "candidate_sha256", "candidate_size", "report_path", "report_sha256"],
+      "properties": {
+        "candidate_path": {"type": "string", "minLength": 1},
+        "candidate_sha256": {"$ref": "#/$defs/sha256"},
+        "candidate_size": {"type": "integer", "minimum": 44},
+        "report_path": {"type": "string", "minLength": 1},
+        "report_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["candidate_index", "prompt", "seed", "model_revision", "runtime_revision"],
+      "properties": {
+        "candidate_index": {"type": "integer", "minimum": 1},
+        "prompt": {"type": "string", "minLength": 1},
+        "seed": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "model_revision": {"type": "string", "minLength": 1},
+        "runtime_revision": {"type": "string", "minLength": 1}
+      }
+    },
+    "edit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trim_start_seconds", "trim_end_seconds", "fade_in_seconds", "fade_out_seconds"],
+      "properties": {
+        "trim_start_seconds": {"type": "number", "minimum": 0},
+        "trim_end_seconds": {"type": "number", "exclusiveMinimum": 0},
+        "fade_in_seconds": {"type": "number", "minimum": 0},
+        "fade_out_seconds": {"type": "number", "minimum": 0}
+      }
+    },
+    "normalization": {
+      "const": {
+        "version": 1,
+        "sample_rate_hz": 48000,
+        "channels": 2,
+        "sample_width_bits": 16,
+        "codec": "pcm_s16le",
+        "peak_normalization": false
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "size", "duration_seconds", "frames"],
+      "properties": {
+        "path": {"type": "string", "pattern": "\\.wav$"},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "size": {"type": "integer", "minimum": 44},
+        "duration_seconds": {"type": "number", "exclusiveMinimum": 0},
+        "frames": {"type": "integer", "minimum": 1}
+      }
+    },
+    "provenance_fingerprint": {"$ref": "#/$defs/sha256"}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

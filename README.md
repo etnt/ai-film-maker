@@ -263,6 +263,31 @@ metadata, clipping measurements, and checksums. Publication is atomic: a failed
 or malformed generation leaves no partial candidate set. Generation never
 updates the storyboard or promotes an asset into a production mix.
 
+After listening review, promote one selected candidate with explicit trim
+bounds and reviewer identity:
+
+```bash
+python3 approve_foley.py \
+  --candidate Project/audio/candidates/shot-10-armchair-creak/candidate-02.wav \
+  --trim-start 1.15 \
+  --trim-end 3.05 \
+  --fade-in 0.01 \
+  --fade-out 0.05 \
+  --reviewer "Reviewer Name" \
+  --output Project/audio/sfx/shot-10-armchair-creak.wav
+
+python3 approve_foley.py \
+  --verify Project/audio/sfx/shot-10-armchair-creak.json
+```
+
+Approval verifies the candidate report and checksum, then publishes a 48 kHz
+stereo PCM16 WAV and adjacent provenance JSON atomically. It does not apply
+peak loudness normalization. Existing assets require `--force`. Raw candidate
+trees remain ignored; reviewed production WAVs and their provenance sidecars
+are eligible for version control and must be kept together. See
+`docs/foley-review-and-approval.md` for the listening gate and
+`schemas/foley-*.schema.json` for the machine-readable contracts.
+
 ### Voice and audio workflow
 
 ```bash

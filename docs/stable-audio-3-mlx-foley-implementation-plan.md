@@ -2,15 +2,15 @@
 
 ## Status
 
-In progress. Phase 0 model evaluation, Phase 1 approved-Foley mixing, and Phase
-2 isolated MLX setup and candidate generation are complete. The schema,
-deterministic mixer, CLI, automated media coverage,
+In progress. Phase 0 model evaluation, Phase 1 approved-Foley mixing, Phase 2
+isolated MLX setup and candidate generation, and Phase 3 review and promotion
+are complete. The schema, deterministic mixer, CLIs, automated media coverage,
 interactive review deck, and rendered shot-03 proof are implemented. The
 project owner completed the shot-03 listening pass and refined its layer timing,
 levels, and dialogue lip sync in the review deck. Stable Audio 3 MLX `sm-sfx`
 produced plausible short, single-event Foley but did not reliably produce
-compound scenes or subtle continuous ambience. Provenance-based promotion and
-wider storyboard rollout remain planned. See
+compound scenes or subtle continuous ambience. Wider storyboard rollout
+remains planned. See
 [`stable-audio-3-mlx-evaluation.md`](stable-audio-3-mlx-evaluation.md).
 
 This plan supersedes the execution phases in
@@ -362,17 +362,28 @@ confirming bit-for-bit fixed-seed reproducibility on the pinned installation.
 
 ### Phase 3: Review and promotion
 
-- [ ] Define the candidate report and approved-asset provenance schemas.
-- [ ] Implement `approve_foley.py` with checksum verification, explicit trim
+- [x] Define the candidate report and approved-asset provenance schemas.
+- [x] Implement `approve_foley.py` with checksum verification, explicit trim
   bounds, optional fades, format normalization, and atomic publication.
-- [ ] Add review documentation and listening criteria.
-- [ ] Prove that changing the source, trim, normalization policy, or output
+- [x] Add review documentation and listening criteria.
+- [x] Prove that changing the source, trim, normalization policy, or output
   invalidates provenance checks.
-- [ ] Keep candidates ignored while defining whether approved Foley WAVs are
+- [x] Keep candidates ignored while defining whether approved Foley WAVs are
   stored in Git or reproduced as project build artifacts.
 
 Exit criteria: a reviewed candidate can become a canonical production asset
 without manual, unrecorded FFmpeg steps.
+
+Exit result: `approve_foley.py` verifies the selected candidate and generation
+report, requires reviewer identity and explicit trim bounds, applies optional
+fades, and atomically publishes a 48 kHz stereo PCM16 WAV with an adjacent
+provenance sidecar. Automated tests cover source/report checksums, provenance
+fingerprints, malformed reports, overwrite protection, forced replacement,
+failed-FFmpeg cleanup, and exact media normalization. Raw candidates remain
+ignored; approved WAVs and sidecars are versionable production inputs when
+licensing permits. An end-to-end CLI proof promoted the real seed-4203 Phase 2
+candidate into a disposable two-second asset, verified its provenance, and
+confirmed `pcm_s16le`, 48 kHz, stereo output before removing the proof files.
 
 ### Phase 4: Storyboard rollout
 

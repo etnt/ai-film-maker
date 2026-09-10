@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-film-maker.local/schemas/foley-candidate-report.schema.json",
+  "title": "Foley Candidate Report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "created_at", "prompt", "runtime", "model", "settings", "candidates"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "created_at": {"type": "string", "format": "date-time"},
+    "prompt": {"type": "string", "minLength": 1},
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "revision", "python_version", "mlx_version", "installation_manifest_sha256"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "revision": {"type": "string", "minLength": 1},
+        "python_version": {"type": "string", "minLength": 1},
+        "mlx_version": {"type": "string", "minLength": 1},
+        "installation_manifest_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "revision", "dit", "decoder", "license"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "revision": {"type": "string", "minLength": 1},
+        "dit": {"type": "string", "minLength": 1},
+        "decoder": {"type": "string", "minLength": 1},
+        "license": {"type": "string", "minLength": 1}
+      }
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seconds", "steps", "cfg", "base_seed", "candidate_count", "negative_prompt", "dit_dtype"],
+      "properties": {
+        "seconds": {"type": "number", "minimum": 1, "maximum": 30},
+        "steps": {"type": "integer", "minimum": 1, "maximum": 100},
+        "cfg": {"type": "number", "minimum": 0, "maximum": 10},
+        "base_seed": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "candidate_count": {"type": "integer", "minimum": 1, "maximum": 20},
+        "negative_prompt": {"type": ["string", "null"]},
+        "dit_dtype": {"type": "string", "minLength": 1}
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["index", "file", "seed", "elapsed_seconds", "peak_memory_bytes", "media"],
+        "properties": {
+          "index": {"type": "integer", "minimum": 1},
+          "file": {"type": "string", "pattern": "^[^/\\\\]+\\.wav$"},
+          "seed": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+          "elapsed_seconds": {"type": "number", "minimum": 0},
+          "peak_memory_bytes": {"type": ["integer", "null"], "minimum": 0},
+          "media": {"$ref": "#/$defs/media"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "media": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channels", "sample_rate", "sample_width_bits", "frames", "duration_seconds", "peak_dbfs", "clipped_samples", "clipped_sample_percent", "sha256", "size"],
+      "properties": {
+        "channels": {"const": 2},
+        "sample_rate": {"const": 44100},
+        "sample_width_bits": {"const": 16},
+        "frames": {"type": "integer", "minimum": 1},
+        "duration_seconds": {"type": "number", "exclusiveMinimum": 0},
+        "peak_dbfs": {"type": ["number", "null"], "maximum": 0},
+        "clipped_samples": {"type": "integer", "minimum": 0},
+        "clipped_sample_percent": {"type": "number", "minimum": 0, "maximum": 100},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "size": {"type": "integer", "minimum": 44}
+      }
+    }
+  }
+}
