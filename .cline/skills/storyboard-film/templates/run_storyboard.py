@@ -26,7 +26,7 @@ Examples:
   python3 run_storyboard.py --shots shot-04,shot-05
   python3 run_storyboard.py --force-images
   python3 run_storyboard.py --video-model minimax/hailuo-3 --video-resolution 2K
-  python3 run_storyboard.py --image-model bytedance-seed/seedream-5.0
+    python3 run_storyboard.py --image-model openai/gpt-image-2
 
 Requires only the Python standard library (no external packages).
 Paths in storyboard.json are relative to the base directory, which defaults
