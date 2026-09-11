@@ -20,7 +20,7 @@ The reference implementation is the `The-Repairman` project in the
 and reference-anchor prompt files → `storyboard.json` → automated start-image
 + clip generation → BOM.
 
-## The six iron rules (learned in production)
+## The seven iron rules (learned in production)
 
 1. **`storyboard.json` is the single source of truth.** Every shot groups its
    prompt files, start image, output clip, model and parameters. Human docs
@@ -55,6 +55,12 @@ and reference-anchor prompt files → `storyboard.json` → automated start-imag
    typed values to `bom.json`, render the same information for people in
    `bom.md`, and reconcile actual spend afterwards via the `usage.cost`
    recorded in each clip's `.json` sidecar. Never make consumers parse Markdown.
+7. **Recurring identity-sensitive objects are assets.** Declare props,
+   wearables, vehicles, and set fixtures in `project.assets`, attach approved
+   canonical references, and bind them explicitly through
+   `shot.start_image.assets`. Keep canonical appearance and attachment rules on
+   the asset; shot prompts contain only composition, visibility, and action.
+   Generation never implies approval.
 
 ## Mandatory reading order — DO NOT PRODUCE ARTIFACTS WITHOUT THIS
 

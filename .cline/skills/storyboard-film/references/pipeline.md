@@ -62,12 +62,22 @@ JSON paths. `run_storyboard.py --refs-only` reads each prompt file before it can
 generate the corresponding anchor. See `prompt-standards.md` § Reference-image
 identity locking.
 
+For every recurring identity-sensitive prop, wearable, vehicle, or set
+fixture, create a canonical reference prompt as well. Keep its invariant design
+and attachment rules out of per-shot prose; those belong to the asset declared
+in Stage 3. Per-shot prompts state only framing, visibility, occlusion, and
+action.
+
 ## Stage 3 — Assemble `storyboard.json`
 
 Single source of truth; schema in `storyboard-schema.md`. Start from
 `templates/storyboard.json`. Paths inside the JSON are relative to the
 repository root (the parent of the project directory) so that every `command`
 string works when run from the repo root.
+
+Declare recurring visual objects in `project.assets` and bind each one only to
+relevant shots through `start_image.assets`. Use explicit visibility and
+shot-specific notes. Do not infer bindings from character ownership.
 
 ## Stage 4 — Verify capabilities and pricing LIVE
 
@@ -115,6 +125,7 @@ python3 tools/setup_raven.py --accept-model-terms       # 2) one-time local Rave
 python3 <project>/run_storyboard.py --voices-only       # 3) synthesize/reuse dialogue WAVs
 python3 <project>/run_storyboard.py --dry-run      # 2) preview, zero cost
 python3 <project>/run_storyboard.py --refs-only    # 3) reference anchors
+#    HUMAN/VISION REVIEW: approve canonical asset anchors before shot frames
 python3 <project>/run_storyboard.py --images-only  # 4) all start images
 python3 <project>/run_storyboard.py --create-deck  # 5) HTML review deck (zero cost, no API key)
 # 6) HUMAN/VISION REVIEW of images/ against the anchors and each other;
@@ -134,9 +145,11 @@ clip generation it costs $0.64 per clip (plus a re-render).
 
 `--create-deck` writes one dark blue HTML page per shot to the project's
 `deck/` directory. Each page combines the existing start image, synopsis and
-full video prompt, with previous/next links for sequential review. It honors
-`--shots`, needs no API key, and reports an error when a required start image
-or video prompt is missing.
+full video prompt, with previous/next links for sequential review. The Studio
+summarizes visual-asset binding coverage and missing anchors; shot pages show
+bound asset visibility, notes, constraints, and safe canonical thumbnails.
+This view is read-only: authoring and candidate approval remain deliberate
+filesystem/storyboard changes. It honors `--shots` and needs no API key.
 
 The runner generates reference anchors first, then each missing start image
 with its `input_references` identity locks, then invokes `generate_video.py`

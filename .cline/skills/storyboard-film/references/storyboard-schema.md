@@ -63,6 +63,18 @@ directory).
   ... exactly identical."}`. The runner resolves the anchor, attaches it as
   an `input_references` entry, and appends the role sentences to the prompt.
   Shots without recurring subjects omit `references`.
+- `assets` (optional) maps stable asset IDs to recurring identity-sensitive
+  objects. Each asset requires `type`, `name`, and `description`; supported
+  types are `character_prop`, `wearable`, `vehicle`, and `set_fixture`.
+  Optional fields are `owner`, `attachment`, `references`, `constraints`, and
+  `motion_constraints`. `attachment.body_part` is required when attachment is
+  present; `placement` and `persistent` refine it. References use the same
+  `{"ref": "<anchor key>", "role": "..."}` or safe direct-image form as
+  shot references. Paths must resolve inside the storyboard base.
+- Per-shot `start_image.assets` (optional) explicitly binds declared assets:
+  `{"asset": "<asset ID>", "visibility": "featured|visible|partial|occluded",
+  "shot_notes": "<shot-specific composition or action>"}`. Asset IDs may
+  appear only once per shot. Ownership does not imply a binding.
 
 ## Shot object
 
@@ -115,7 +127,9 @@ directory).
     "output_file": "<project>/images/shot-01.png",
     "model": "<image model>",
     "quality": "medium",
-    "aspect_ratio": "16:9"
+    "aspect_ratio": "16:9",
+    "references": [{"ref": "character_anchor", "role": "Canonical character identity."}],
+    "assets": [{"asset": "left_arm_tool", "visibility": "featured", "shot_notes": "Show both straps."}]
   },
   "video": {
     "prompt_file": "<project>/prompts/shot-01-video.txt",
@@ -177,7 +191,13 @@ location is gone — moving the script must not change path resolution.
   by reading its required `prompt_file`, including its own `input_images` when
   configured. `--refs-only` does not create prompt text; a missing prompt file
   is an invalid/incomplete production package.
-1. **Start image**: if missing (or `--force-images`), POST the image prompt to
+1. **Visual assets**: validate declarations and selected-shot bindings before
+   visual generation. Resolve legacy shot references first, then bound asset
+   references, deduplicate shared image paths, and append binding roles plus
+   canonical still constraints to the image prompt. The review deck reports
+   coverage and `ready`, `anchor not generated`, or `invalid` reference states;
+   it does not author or approve assets.
+2. **Start image**: if missing (or `--force-images`), POST the image prompt to
    `https://openrouter.ai/api/v1/images` with `{model, prompt (+ binding
    reference-role block), aspect_ratio}` plus `input_references` (base64
    data URLs) when the shot declares `references`;

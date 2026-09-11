@@ -37,6 +37,11 @@ from storyboard_sound import (
     SoundRequestError,
     sound_requests_for_shot,
 )
+from visual_asset_manager import (
+    CANDIDATE_FILE_PATTERN,
+    VisualAssetManagerError,
+    approve_visual_asset_candidate,
+)
 
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_ACTION_OUTPUT = 64 * 1024
@@ -48,6 +53,7 @@ STUDIO_ACTION_FLAGS = {
     "build-mixes": "--audio-only",
     "build-finals": "--mix-audio",
     "generate-sound-candidates": "--generate-sound-candidates",
+    "generate-visual-asset-candidate": "--generate-asset-candidate",
 }
 VIDEO_RENDER_PROFILES = {
     "minimax/hailuo-3": {"resolution": "2K", "durations": range(5, 16)},
@@ -60,10 +66,82 @@ PATCH_FIELDS = frozenset({
     "gain_db",
     *ACOUSTIC_CONTROL_RANGES,
 })
+VISUAL_ASSET_EDIT_FIELDS = frozenset({
+    "type", "name", "description", "constraints", "motion_constraints",
+    "bindings",
+})
 
 
 class ReviewRequestError(ValueError):
     pass
+
+
+def apply_visual_asset_patch(storyboard: dict, asset_id: str,
+                             patch: object, base: Path) -> dict:
+    if not isinstance(asset_id, str) or not asset_id:
+        raise ReviewRequestError("asset_id must be a non-empty string")
+    if not isinstance(patch, dict) or not patch:
+        raise ReviewRequestError("asset_patch must be a non-empty object")
+    unknown = set(patch) - VISUAL_ASSET_EDIT_FIELDS
+    if unknown:
+        raise ReviewRequestError(
+            "asset patch has unknown fields: " + ", ".join(sorted(unknown))
+        )
+    updated = copy.deepcopy(storyboard)
+    assets = updated.get("project", {}).get("assets", {})
+    asset = assets.get(asset_id) if isinstance(assets, dict) else None
+    if not isinstance(asset, dict):
+        raise ReviewRequestError(f"unknown visual asset: {asset_id}")
+    for field in ("type", "name", "description"):
+        if field in patch:
+            value = patch[field]
+            if not isinstance(value, str) or not value.strip():
+                raise ReviewRequestError(f"{field} must be a non-empty string")
+            asset[field] = value.strip()
+    for field in ("constraints", "motion_constraints"):
+        if field in patch:
+            values = patch[field]
+            if not isinstance(values, list) or any(
+                    not isinstance(value, str) or not value.strip()
+                    for value in values):
+                raise ReviewRequestError(f"{field} must contain non-empty strings")
+            asset[field] = [value.strip() for value in values]
+    bindings = patch.get("bindings", [])
+    if not isinstance(bindings, list):
+        raise ReviewRequestError("bindings must be an array")
+    shots = {
+        shot.get("id"): shot for shot in updated.get("shots", [])
+        if isinstance(shot, dict)
+    }
+    for binding_patch in bindings:
+        if not isinstance(binding_patch, dict) or not {
+                "shot_id", "visibility"} <= set(binding_patch) \
+                or set(binding_patch) - {"shot_id", "visibility", "shot_notes"}:
+            raise ReviewRequestError("binding patch fields are invalid")
+        shot = shots.get(binding_patch["shot_id"])
+        shot_bindings = shot.get("start_image", {}).get("assets", []) \
+            if isinstance(shot, dict) else []
+        binding = next((item for item in shot_bindings
+                        if isinstance(item, dict) and item.get("asset") == asset_id), None)
+        if binding is None:
+            raise ReviewRequestError(
+                f"no existing binding for asset '{asset_id}' in "
+                f"{binding_patch.get('shot_id')}"
+            )
+        binding["visibility"] = binding_patch["visibility"]
+        notes = binding_patch.get("shot_notes")
+        if notes is None or notes == "":
+            binding.pop("shot_notes", None)
+        elif not isinstance(notes, str):
+            raise ReviewRequestError("shot_notes must be a string")
+        else:
+            binding["shot_notes"] = notes.strip()
+    try:
+        from run_storyboard import VisualAssetError, validate_visual_assets
+        validate_visual_assets(updated, base)
+    except VisualAssetError as exc:
+        raise ReviewRequestError(str(exc)) from exc
+    return updated
 
 
 def _number(value: object, field: str, minimum: float, maximum: float) -> float:
@@ -281,6 +359,34 @@ def extract_previous_final_frame(storyboard: Mapping[str, Any], shot_id: str,
     return source, target
 
 
+def visual_asset_reference(storyboard: dict, asset_id: str, reference_id: str,
+                           base: Path, project_dir: Path) -> Path:
+    project = storyboard.get("project", {})
+    assets = project.get("assets", {})
+    references = project.get("reference_images", {})
+    asset = assets.get(asset_id) if isinstance(assets, dict) else None
+    if not isinstance(asset, dict):
+        raise ReviewRequestError(f"unknown visual asset: {asset_id}")
+    bound = {
+        item.get("ref") for item in asset.get("references", [])
+        if isinstance(item, dict) and isinstance(item.get("ref"), str)
+    }
+    if reference_id not in bound:
+        raise ReviewRequestError(
+            f"reference '{reference_id}' is not bound to asset '{asset_id}'"
+        )
+    reference = references.get(reference_id) if isinstance(references, dict) else None
+    output_file = reference.get("output_file") if isinstance(reference, dict) else None
+    if not isinstance(output_file, str) or not output_file.strip():
+        raise ReviewRequestError(f"reference '{reference_id}' has no output file")
+    canonical = (base / output_file).resolve()
+    try:
+        canonical.relative_to(project_dir.resolve())
+    except ValueError as exc:
+        raise ReviewRequestError("visual asset output is outside the project") from exc
+    return canonical
+
+
 def promote_sound_request(storyboard: dict[str, Any], shot_id: str,
                           sound_id: str) -> bool:
     shot = next(
@@ -335,13 +441,18 @@ class StoryboardReviewServer(ThreadingHTTPServer):
 
     def start_action(self, action: str, *, shot_id: str | None = None,
                      sound_id: str | None = None,
+                     asset_id: str | None = None,
+                     reference_id: str | None = None,
+                     asset_patch: object = None,
                      candidate_file: str | None = None,
                      trim_start: object = None, trim_end: object = None,
                      reviewer: str | None = None,
                      video_model: str | None = None) -> dict[str, Any]:
         flag = STUDIO_ACTION_FLAGS.get(action)
         if flag is None and action not in {
-            "approve-sound-candidate", "use-previous-final-frame"}:
+            "approve-sound-candidate", "approve-visual-asset-candidate",
+            "update-visual-asset",
+            "use-previous-final-frame"}:
             raise ReviewRequestError(f"unknown studio action: {action}")
         if video_model is not None:
             if action != "render-clips":
@@ -353,6 +464,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         storyboard = None
         selected_shot = None
         approval: tuple[Path, Path, float, float, str] | None = None
+        visual_approval: tuple[str, str, str, Path, str] | None = None
+        visual_update: dict | None = None
         if shot_id is not None:
             if not isinstance(shot_id, str) or not shot_id:
                 raise ReviewRequestError("shot_id must be a non-empty string")
@@ -385,7 +498,62 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             raise ReviewRequestError(
                 "use-previous-final-frame requires shot_id"
             )
-        if action in {"generate-sound-candidates", "approve-sound-candidate"}:
+        if action == "update-visual-asset":
+            if not isinstance(asset_id, str) or not asset_id:
+                raise ReviewRequestError("update-visual-asset requires asset_id")
+            try:
+                storyboard = json.loads(
+                    self.storyboard_path.read_text(encoding="utf-8")
+                )
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ReviewRequestError(f"could not read storyboard: {exc}") from exc
+            visual_update = apply_visual_asset_patch(
+                storyboard, asset_id, asset_patch, self.base
+            )
+        elif action in {
+                "generate-visual-asset-candidate",
+                "approve-visual-asset-candidate"}:
+            if not isinstance(asset_id, str) or not asset_id \
+                    or not isinstance(reference_id, str) or not reference_id:
+                raise ReviewRequestError(
+                    f"{action} requires asset_id and reference_id"
+                )
+            if storyboard is None:
+                try:
+                    storyboard = json.loads(
+                        self.storyboard_path.read_text(encoding="utf-8")
+                    )
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise ReviewRequestError(
+                        f"could not read storyboard: {exc}"
+                    ) from exc
+            canonical = visual_asset_reference(
+                storyboard, asset_id, reference_id,
+                self.base, self.storyboard_path.parent,
+            )
+            if action == "generate-visual-asset-candidate":
+                if not self.api_key:
+                    raise ReviewRequestError(
+                        "visual asset generation requires an OpenRouter API key"
+                    )
+                if candidate_file is not None or reviewer is not None:
+                    raise ReviewRequestError(
+                        "candidate approval fields require approval action"
+                    )
+            else:
+                if not isinstance(candidate_file, str) \
+                        or not CANDIDATE_FILE_PATTERN.fullmatch(candidate_file):
+                    raise ReviewRequestError("candidate filename is invalid")
+                if not isinstance(reviewer, str) or not reviewer.strip() \
+                        or "\n" in reviewer or len(reviewer.strip()) > 100:
+                    raise ReviewRequestError(
+                        "reviewer must be one non-empty line of at most 100 characters"
+                    )
+                visual_approval = (
+                    asset_id, reference_id, candidate_file,
+                    canonical, reviewer.strip(),
+                )
+        elif action in {"generate-sound-candidates", "approve-sound-candidate"}:
             if shot_id is None or not isinstance(sound_id, str) or not sound_id:
                 raise ReviewRequestError(
                     f"{action} requires shot_id and sound_id"
@@ -440,7 +608,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     )
                 approval = (candidate, request.target_file, start, end, reviewer.strip())
         elif any(value is not None for value in (
-                sound_id, candidate_file, trim_start, trim_end, reviewer)):
+            sound_id, asset_id, reference_id, candidate_file,
+            trim_start, trim_end, reviewer, asset_patch)):
             raise ReviewRequestError(
                 "sound candidate fields require a sound candidate action"
             )
@@ -452,6 +621,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 "action": action,
                 "shot_id": shot_id,
                 "sound_id": sound_id,
+                "asset_id": asset_id,
+                "reference_id": reference_id,
                 "candidate_file": candidate_file,
                 "video_model": video_model,
                 "status": "running",
@@ -462,7 +633,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             target=self._run_action,
             args=(
                 job["id"], action, flag, shot_id, sound_id, approval,
-                video_model,
+                video_model, asset_id, reference_id, visual_approval,
+                visual_update,
             ),
             daemon=True,
         ).start()
@@ -471,7 +643,10 @@ class StoryboardReviewServer(ThreadingHTTPServer):
     def _run_action(self, job_id: str, action: str, flag: str | None,
                     shot_id: str | None, sound_id: str | None,
                     approval: tuple[Path, Path, float, float, str] | None,
-                    video_model: str | None) -> None:
+                    video_model: str | None, asset_id: str | None,
+                    reference_id: str | None,
+                    visual_approval: tuple[str, str, str, Path, str] | None,
+                    visual_update: dict | None) -> None:
         if action == "use-previous-final-frame":
             assert shot_id is not None
             try:
@@ -529,6 +704,58 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                         "action": action, "status": status, "output": output,
                     })
             return
+        if action == "approve-visual-asset-candidate":
+            assert visual_approval is not None
+            target_asset, target_reference, candidate_file, canonical, reviewer = \
+                visual_approval
+            try:
+                sidecar = approve_visual_asset_candidate(
+                    project_dir=self.storyboard_path.parent,
+                    asset_id=target_asset,
+                    reference_id=target_reference,
+                    candidate_file=candidate_file,
+                    canonical=canonical,
+                    reviewer=reviewer,
+                )
+                output = f"Approved visual asset published: {canonical}\nProvenance: {sidecar}"
+                status = "succeeded"
+                with self.render_lock:
+                    storyboard = json.loads(
+                        self.storyboard_path.read_text(encoding="utf-8")
+                    )
+                    self.render_deck(
+                        storyboard, self.base, self.deck_dir, self.selected,
+                        review_token=self.review_token,
+                    )
+            except (VisualAssetManagerError, OSError, ValueError) as exc:
+                output = str(exc)
+                status = "failed"
+            with self.action_lock:
+                if self.action_job and self.action_job.get("id") == job_id:
+                    self.action_job.update({
+                        "action": action, "status": status, "output": output,
+                    })
+            return
+        if action == "update-visual-asset":
+            assert visual_update is not None
+            try:
+                with self.render_lock:
+                    atomic_write_storyboard(self.storyboard_path, visual_update)
+                    self.render_deck(
+                        visual_update, self.base, self.deck_dir, self.selected,
+                        review_token=self.review_token,
+                    )
+                output = f"Visual asset updated: {asset_id}"
+                status = "succeeded"
+            except (OSError, ValueError) as exc:
+                output = str(exc)
+                status = "failed"
+            with self.action_lock:
+                if self.action_job and self.action_job.get("id") == job_id:
+                    self.action_job.update({
+                        "action": action, "status": status, "output": output,
+                    })
+            return
         assert flag is not None
         command = [
             sys.executable,
@@ -539,6 +766,9 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         ]
         if sound_id is not None:
             command.append(sound_id)
+        if action == "generate-visual-asset-candidate":
+            assert asset_id is not None and reference_id is not None
+            command.extend((asset_id, "--asset-reference", reference_id))
         if video_model is not None:
             command.extend((
                 "--video-model", video_model,
@@ -646,13 +876,21 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                 if not isinstance(payload, dict) \
                         or not {"action"} <= set(payload) <= {
                             "action", "shot_id", "sound_id", "candidate_file",
-                            "trim_start", "trim_end", "reviewer", "video_model"
+                            "trim_start", "trim_end", "reviewer", "video_model",
+                            "asset_id", "reference_id"
+                            , "asset_patch"
                         } \
                         or not isinstance(payload["action"], str) \
                         or ("shot_id" in payload
                             and not isinstance(payload["shot_id"], str)) \
                         or ("sound_id" in payload
                             and not isinstance(payload["sound_id"], str)) \
+                        or ("asset_id" in payload
+                            and not isinstance(payload["asset_id"], str)) \
+                        or ("reference_id" in payload
+                            and not isinstance(payload["reference_id"], str)) \
+                        or ("asset_patch" in payload
+                            and not isinstance(payload["asset_patch"], dict)) \
                         or ("candidate_file" in payload
                             and not isinstance(payload["candidate_file"], str)) \
                         or ("reviewer" in payload
@@ -667,6 +905,9 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                     payload["action"],
                     shot_id=payload.get("shot_id"),
                     sound_id=payload.get("sound_id"),
+                    asset_id=payload.get("asset_id"),
+                    reference_id=payload.get("reference_id"),
+                    asset_patch=payload.get("asset_patch"),
                     candidate_file=payload.get("candidate_file"),
                     trim_start=payload.get("trim_start"),
                     trim_end=payload.get("trim_end"),

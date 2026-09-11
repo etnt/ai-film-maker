@@ -1,3 +1,5 @@
+import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -155,6 +157,197 @@ class StoryboardVisualAssetTests(unittest.TestCase):
         self.assertIn("Literal video prompt.", composed)
         self.assertIn("ASSET CONTINUITY (binding):", composed)
         self.assertIn("Do not morph or detach it during motion.", composed)
+
+    def test_deck_renders_visual_asset_inventory_and_escaped_shot_details(self) -> None:
+        prompt = self.base / "Project" / "prompts" / "video.txt"
+        prompt.parent.mkdir()
+        prompt.write_text("Video prompt.", encoding="utf-8")
+        self.assets["left_arm_tool"]["name"] = "Tool <alpha>"
+        self.assets["left_arm_tool"]["constraints"] = [
+            "Keep straps <fixed> & readable.",
+        ]
+        self.shot.update({
+            "title": "Asset shot",
+            "synopsis": "The tool is visible.",
+            "video": {
+                "prompt_file": "Project/prompts/video.txt",
+                "output_file": "Project/clips/shot-01.mp4",
+            },
+        })
+        self.shot["start_image"]["output_file"] = "Project/images/output.png"
+        self.shot["start_image"]["output_file"] = "Project/images/output.png"
+        storyboard = {
+            "project": {
+                "title": "Asset Studio",
+                "reference_images": self.reference_images,
+                "assets": self.assets,
+            },
+            "shots": [self.shot],
+        }
+        deck = self.base / "Project" / "deck"
+
+        run_storyboard.create_deck(storyboard, self.base, deck, None)
+
+        studio = (deck / "index.html").read_text(encoding="utf-8")
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+        self.assertIn("Visual asset coverage", studio)
+        self.assertIn("1 asset bound across 1 shot", studio)
+        self.assertIn("1 of 1 references ready", studio)
+        self.assertIn("Tool &lt;alpha&gt;", studio)
+        self.assertIn("Visual assets", page)
+        self.assertIn("character_prop", page)
+        self.assertIn("Featured", page)
+        self.assertIn("Show both attachment straps.", page)
+        self.assertIn("Keep straps &lt;fixed&gt; &amp; readable.", page)
+        self.assertNotIn("Keep straps <fixed>", page)
+        self.assertIn('src="../images/asset.png"', page)
+        self.assertIn("Ready", page)
+
+    def test_deck_reports_asset_anchor_not_generated(self) -> None:
+        self.asset_image.unlink()
+        self.shot.update({
+            "title": "Asset shot",
+            "synopsis": "The tool is pending.",
+            "video": {
+                "prompt_file": "Project/prompts/shot.txt",
+                "output_file": "Project/clips/shot-01.mp4",
+            },
+        })
+        prompt = self.base / "Project" / "prompts" / "shot.txt"
+        prompt.parent.mkdir()
+        prompt.write_text("Video prompt.", encoding="utf-8")
+        self.shot["start_image"]["output_file"] = "Project/images/output.png"
+        storyboard = {
+            "project": {
+                "title": "Asset Studio",
+                "reference_images": self.reference_images,
+                "assets": self.assets,
+            },
+            "shots": [self.shot],
+        }
+        deck = self.base / "Project" / "deck"
+
+        run_storyboard.create_deck(storyboard, self.base, deck, None)
+
+        studio = (deck / "index.html").read_text(encoding="utf-8")
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+        self.assertIn("0 of 1 references ready", studio)
+        self.assertIn("Anchor not generated", page)
+        self.assertNotIn('src="../images/asset.png"', page)
+
+    def test_served_studio_renders_visual_candidate_generation_and_approval(self) -> None:
+        prompt = self.base / "Project/prompts/video.txt"
+        prompt.parent.mkdir()
+        prompt.write_text("Video prompt.", encoding="utf-8")
+        self.shot.update({
+            "title": "Asset shot",
+            "synopsis": "The tool is visible.",
+            "video": {
+                "prompt_file": "Project/prompts/video.txt",
+                "output_file": "Project/clips/shot-01.mp4",
+            },
+        })
+        self.shot["start_image"]["output_file"] = "Project/images/output.png"
+        candidate_dir = (
+            self.base / "Project/images/candidates/assets/left_arm_tool"
+        )
+        candidate_dir.mkdir(parents=True)
+        candidate = candidate_dir / "candidate-20260911T130000Z.png"
+        candidate.write_bytes(b"candidate image")
+        candidate.with_suffix(".json").write_text(json.dumps({
+            "schema_version": 1,
+            "asset_id": "left_arm_tool",
+            "reference_id": "asset_sheet",
+            "created_at": "2026-09-11T13:00:00+00:00",
+            "prompt_file": "Project/prompts/asset.txt",
+            "model": "openai/gpt-image-2",
+            "candidate": {
+                "file": candidate.name,
+                "sha256": hashlib.sha256(b"candidate image").hexdigest(),
+                "size": len(b"candidate image"),
+            },
+        }), encoding="utf-8")
+        storyboard = {
+            "project": {
+                "title": "Asset Studio",
+                "reference_images": self.reference_images,
+                "assets": self.assets,
+            },
+            "shots": [self.shot],
+        }
+        deck = self.base / "Project/deck"
+
+        run_storyboard.create_deck(
+            storyboard, self.base, deck, None, review_token="token"
+        )
+
+        studio = (deck / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Generate candidate", studio)
+        self.assertIn("candidate-20260911T130000Z.png", studio)
+        self.assertIn("Reviewer", studio)
+        self.assertIn("Approve candidate", studio)
+        self.assertIn("Edit asset and bindings", studio)
+        self.assertIn("Save asset changes", studio)
+        self.assertIn('data-shot-id="shot-01"', studio)
+        self.assertIn('data-asset-id="left_arm_tool"', studio)
+        self.assertIn('data-reference-id="asset_sheet"', studio)
+
+    def test_static_studio_keeps_visual_asset_manager_read_only(self) -> None:
+        prompt = self.base / "Project/prompts/video.txt"
+        prompt.parent.mkdir()
+        prompt.write_text("Video prompt.", encoding="utf-8")
+        self.shot["start_image"]["output_file"] = "Project/images/output.png"
+        self.shot["title"] = "Asset shot"
+        self.shot["synopsis"] = "The tool is visible."
+        self.shot["video"] = {
+            "prompt_file": "Project/prompts/video.txt",
+            "output_file": "Project/clips/shot-01.mp4",
+        }
+        storyboard = {
+            "project": {
+                "title": "Asset Studio",
+                "reference_images": self.reference_images,
+                "assets": self.assets,
+            },
+            "shots": [self.shot],
+        }
+        deck = self.base / "Project/deck"
+
+        run_storyboard.create_deck(storyboard, self.base, deck, None)
+
+        studio = (deck / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("Generate candidate", studio)
+        self.assertNotIn("Approve candidate", studio)
+
+    def test_deck_reports_unsafe_asset_reference_as_invalid(self) -> None:
+        self.reference_images["asset_sheet"]["output_file"] = "../secret.png"
+        self.shot.update({
+            "title": "Asset shot",
+            "synopsis": "The configured reference is invalid.",
+            "video": {
+                "prompt_file": "Project/prompts/shot.txt",
+                "output_file": "Project/clips/shot-01.mp4",
+            },
+        })
+        prompt = self.base / "Project" / "prompts" / "shot.txt"
+        prompt.parent.mkdir()
+        prompt.write_text("Video prompt.", encoding="utf-8")
+        self.shot["start_image"]["output_file"] = "Project/images/output.png"
+        storyboard = {
+            "project": {
+                "title": "Asset Studio",
+                "reference_images": self.reference_images,
+                "assets": self.assets,
+            },
+            "shots": [self.shot],
+        }
+        deck = self.base / "Project" / "deck"
+
+        run_storyboard.create_deck(storyboard, self.base, deck, None)
+
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+        self.assertIn("Invalid", page)
+        self.assertNotIn("secret.png", page)
 
     def test_validation_rejects_unknown_and_duplicate_bindings(self) -> None:
         storyboard = {

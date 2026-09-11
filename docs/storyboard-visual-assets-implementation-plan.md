@@ -2,9 +2,9 @@
 
 ## Status
 
-Proposed. This plan introduces reusable, provider-independent visual assets for
-characters, props, wardrobe, vehicles, and sets. The first production proof is
-Kerk Pyrrus's left-forearm gun in `Deathworld`.
+In progress. Phase 1 and the expanded Phase 3 Studio asset manager are
+implemented. The Deathworld production proof in Phase 2 is configured, while
+creative approval and further start-image work are deferred.
 
 ## Problem
 
@@ -298,8 +298,15 @@ accepted merely because generation succeeded.
 
 1. Render asset bindings, thumbnails, constraints, and readiness on shot pages.
 2. Summarize asset coverage and missing anchors on the Studio page.
-3. Document the contract and authoring workflow in `README.md`.
-4. Update the storyboard-film skill/template guidance so new storyboards declare
+3. In served Studio mode, generate isolated reference candidates with immutable
+  checksum reports; never write generation output directly to a canonical anchor.
+4. Require reviewer-attributed approval to promote a candidate, preserve the
+  previous canonical image, and write provenance metadata.
+5. Allow constrained edits to existing asset metadata, constraints, and shot
+  bindings, validating a deep copy before atomically updating the storyboard.
+6. Keep static decks read-only and keep filesystem targets server-owned.
+7. Document the contract and authoring workflow in `README.md`.
+8. Update the storyboard-film skill/template guidance so new storyboards declare
    recurring, identity-sensitive props as assets.
 
 ### Phase 4: States, Versions, and Provider Capabilities
@@ -308,8 +315,8 @@ Add only after the fixed-asset workflow is proven:
 
 - named states such as `holstered`, `drawn`, and `damaged` with allowed
   transitions and state-specific references;
-- immutable asset versions and recorded reference hashes in generation
-  sidecars;
+- named, author-controlled asset versions beyond the automatic previous-anchor
+  backup and approval provenance introduced in Phase 3;
 - provider capability mapping for APIs that support native asset IDs, multiple
   image roles, masks, or reference weights;
 - optional masked correction/inpainting for failed continuity checks;

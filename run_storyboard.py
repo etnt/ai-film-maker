@@ -49,6 +49,7 @@ import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from storyboard_audio import (
@@ -69,6 +70,11 @@ from storyboard_sound import (
 from voice_providers.pocket_tts_raven import (
     PocketTtsRavenProvider,
     load_raven_installation,
+)
+from visual_asset_manager import (
+    CANDIDATE_REPORT_SCHEMA_VERSION,
+    list_visual_asset_candidates,
+    sha256_file,
 )
 
 IMAGES_API_URL = "https://openrouter.ai/api/v1/images"
@@ -839,6 +845,245 @@ def _studio_bom_panel(storyboard: dict, base: Path, deck_dir: Path) -> str:
     )
 
 
+def _asset_reference_states(asset: dict, reference_images: dict,
+                            base: Path) -> list[dict]:
+    states = []
+    for spec in asset.get("references", []):
+        try:
+            if not isinstance(spec, dict):
+                raise VisualAssetError("reference must be an object")
+            if "ref" in spec:
+                reference_id = spec["ref"]
+                reference = reference_images.get(reference_id)
+                if not isinstance(reference, dict):
+                    raise VisualAssetError(f"unknown reference key: {reference_id}")
+                path = _asset_path(
+                    reference.get("output_file"), base,
+                    f"reference {reference_id}",
+                )
+                label = str(reference_id)
+            else:
+                path = _asset_path(spec.get("image"), base, "direct image reference")
+                label = "Direct image"
+            if path is None:
+                raise VisualAssetError("reference has no output path")
+            status = "ready" if path.is_file() else "anchor not generated"
+            states.append({"label": label, "path": path, "status": status})
+        except (VisualAssetError, OSError) as exc:
+            states.append({"label": "Invalid reference", "path": None,
+                           "status": "invalid", "detail": str(exc)})
+    return states
+
+
+def _studio_visual_asset_panel(project: dict, shots: list[dict],
+                               base: Path, deck_dir: Path,
+                               review_token: str | None = None) -> str:
+    assets = project.get("assets", {})
+    reference_images = project.get("reference_images", {})
+    if not isinstance(assets, dict) or not assets:
+        return ""
+    bound_shots = {
+        shot.get("id") for shot in shots
+        if shot.get("start_image", {}).get("assets")
+    }
+    bound_ids = {
+        binding.get("asset")
+        for shot in shots
+        for binding in shot.get("start_image", {}).get("assets", [])
+        if isinstance(binding, dict)
+    }
+    reference_states = [
+        state
+        for asset in assets.values() if isinstance(asset, dict)
+        for state in _asset_reference_states(asset, reference_images, base)
+    ]
+    ready_count = sum(state["status"] == "ready" for state in reference_states)
+    asset_count = len(bound_ids & set(assets))
+    shot_count = len(bound_shots)
+    asset_label = "asset" if asset_count == 1 else "assets"
+    shot_label = "shot" if shot_count == 1 else "shots"
+    cards = []
+    for asset_id, asset in assets.items():
+        if not isinstance(asset, dict):
+            continue
+        states = _asset_reference_states(asset, reference_images, base)
+        status = "ready" if states and all(
+            state["status"] == "ready" for state in states
+        ) else "attention"
+        reference_rows = []
+        candidates = list_visual_asset_candidates(deck_dir.parent, str(asset_id))
+        for state in states:
+            reference_id = str(state["label"])
+            reference_candidates = [
+                candidate for candidate in candidates
+                if candidate.reference_id == reference_id
+            ]
+            preview = ""
+            if state["path"] is not None and state["status"] == "ready":
+                preview = (
+                    f'<img src="{deck_asset_url(state["path"], deck_dir)}" '
+                    f'alt="Canonical {html.escape(reference_id, quote=True)}">'
+                )
+            candidate_cards = []
+            for candidate in reference_candidates:
+                controls = ""
+                if review_token is not None:
+                    reviewer_id = f"reviewer-{asset_id}-{reference_id}-{candidate.path.stem}"
+                    controls = (
+                        f'<label for="{html.escape(reviewer_id, quote=True)}">Reviewer</label>'
+                        f'<input id="{html.escape(reviewer_id, quote=True)}" '
+                        'class="asset-reviewer" type="text" maxlength="100">'
+                        '<button class="action-button asset-action-button" type="button" '
+                        'data-action="approve-visual-asset-candidate" data-confirm="false" '
+                        f'data-asset-id="{html.escape(str(asset_id), quote=True)}" '
+                        f'data-reference-id="{html.escape(reference_id, quote=True)}" '
+                        f'data-candidate-file="{html.escape(candidate.path.name, quote=True)}" '
+                        f'data-reviewer-for="{html.escape(reviewer_id, quote=True)}">'
+                        'Approve candidate</button>'
+                    )
+                candidate_cards.append(
+                    '<div class="asset-candidate">'
+                    f'<img src="{deck_asset_url(candidate.path, deck_dir)}" '
+                    f'alt="Visual asset candidate {html.escape(candidate.path.name, quote=True)}">'
+                    f'<code>{html.escape(candidate.path.name)}</code>{controls}</div>'
+                )
+            generate = ""
+            if review_token is not None and state["label"] != "Invalid reference":
+                generate = (
+                    '<button class="action-button asset-action-button" type="button" '
+                    'data-action="generate-visual-asset-candidate" data-confirm="true" '
+                    f'data-asset-id="{html.escape(str(asset_id), quote=True)}" '
+                    f'data-reference-id="{html.escape(reference_id, quote=True)}">'
+                    'Generate candidate</button>'
+                )
+            reference_rows.append(
+                '<div class="asset-reference-manager">'
+                f'<div class="asset-canonical">{preview}<div><strong>{html.escape(reference_id)}</strong>'
+                f'<span>{html.escape(str(state["status"]).title())}</span>{generate}</div></div>'
+                f'<div class="asset-candidates">{"".join(candidate_cards)}</div></div>'
+            )
+        edit_controls = ""
+        if review_token is not None:
+            type_options = "".join(
+                f'<option value="{html.escape(asset_type, quote=True)}"'
+                f'{" selected" if asset.get("type") == asset_type else ""}>'
+                f'{html.escape(asset_type.replace("_", " "))}</option>'
+                for asset_type in sorted(ASSET_TYPES)
+            )
+            binding_rows = []
+            for shot in shots:
+                for binding in shot.get("start_image", {}).get("assets", []):
+                    if not isinstance(binding, dict) or binding.get("asset") != asset_id:
+                        continue
+                    options = "".join(
+                        f'<option value="{visibility}"'
+                        f'{" selected" if binding.get("visibility", "visible") == visibility else ""}>'
+                        f'{visibility.title()}</option>'
+                        for visibility in sorted(ASSET_VISIBILITIES)
+                    )
+                    binding_rows.append(
+                        f'<div class="asset-binding-edit" data-shot-id="{html.escape(str(shot.get("id")), quote=True)}">'
+                        f'<strong>{html.escape(str(shot.get("id")))}</strong>'
+                        f'<select class="asset-binding-visibility">{options}</select>'
+                        f'<input class="asset-binding-notes" type="text" '
+                        f'value="{html.escape(str(binding.get("shot_notes", "")), quote=True)}" '
+                        'placeholder="Shot notes"></div>'
+                    )
+            constraints = "\n".join(str(value) for value in asset.get("constraints", []))
+            motion = "\n".join(str(value) for value in asset.get("motion_constraints", []))
+            edit_controls = (
+                '<details class="asset-editor"><summary>Edit asset and bindings</summary>'
+                '<div class="asset-edit-grid">'
+                f'<label>Type<select class="asset-edit-type">{type_options}</select></label>'
+                f'<label>Name<input class="asset-edit-name" type="text" value="{html.escape(str(asset.get("name", "")), quote=True)}"></label>'
+                f'<label class="wide">Description<textarea class="asset-edit-description">{html.escape(str(asset.get("description", "")))}</textarea></label>'
+                f'<label class="wide">Still constraints<textarea class="asset-edit-constraints">{html.escape(constraints)}</textarea></label>'
+                f'<label class="wide">Motion constraints<textarea class="asset-edit-motion">{html.escape(motion)}</textarea></label>'
+                f'<div class="wide asset-binding-list">{"".join(binding_rows)}</div>'
+                '<button class="action-button asset-action-button" type="button" '
+                'data-action="update-visual-asset" data-confirm="false" '
+                f'data-asset-id="{html.escape(str(asset_id), quote=True)}">Save asset changes</button>'
+                '</div></details>'
+            )
+        cards.append(
+            '<div class="visual-asset-summary">'
+            f'<strong>{html.escape(str(asset.get("name", asset_id)))}</strong>'
+            f'<span>{html.escape(str(asset.get("type", "untyped")).replace("_", " "))}</span>'
+            f'<span class="asset-readiness {status}">'
+            f'{"Ready" if status == "ready" else "Needs attention"}</span>'
+            f'<div class="asset-reference-list">{"".join(reference_rows)}</div>'
+            f'{edit_controls}</div>'
+        )
+    return (
+        '<section class="visual-assets-overview" aria-labelledby="assets-title">'
+        '<div class="section-head"><div><div class="eyebrow">Canonical continuity</div>'
+        '<h2 id="assets-title">Visual asset coverage</h2></div>'
+        f'<p>{asset_count} {asset_label} bound across {shot_count} {shot_label}; '
+        f'{ready_count} of {len(reference_states)} references ready.</p></div>'
+        f'<div class="visual-asset-grid">{"".join(cards)}</div></section>'
+    )
+
+
+def _deck_visual_assets(shot: dict, project: dict, base: Path,
+                        deck_dir: Path) -> str:
+    assets = project.get("assets", {})
+    reference_images = project.get("reference_images", {})
+    bindings = shot.get("start_image", {}).get("assets", [])
+    if not isinstance(assets, dict) or not isinstance(bindings, list) or not bindings:
+        return ""
+    cards = []
+    for binding in bindings:
+        if not isinstance(binding, dict):
+            continue
+        asset_id = binding.get("asset")
+        asset = assets.get(asset_id)
+        if not isinstance(asset, dict):
+            cards.append(
+                '<li class="visual-asset"><strong>Invalid asset binding</strong>'
+                f'<span class="asset-readiness invalid">{html.escape(str(asset_id))}</span></li>'
+            )
+            continue
+        references = []
+        for state in _asset_reference_states(asset, reference_images, base):
+            status = str(state["status"])
+            status_label = (
+                "Anchor not generated" if status == "anchor not generated"
+                else status.title()
+            )
+            if status == "ready":
+                media = (
+                    f'<img src="{deck_asset_url(state["path"], deck_dir)}" '
+                    f'alt="Reference for {html.escape(str(asset.get("name", asset_id)), quote=True)}">'
+                )
+            else:
+                media = '<div class="asset-reference-missing">No preview</div>'
+            references.append(
+                '<div class="asset-reference">'
+                f'{media}<span>{html.escape(str(state["label"]))}</span>'
+                f'<strong class="asset-readiness {status.replace(" ", "-")}">'
+                f'{html.escape(status_label)}</strong></div>'
+            )
+        constraints = "".join(
+            f'<li>{html.escape(str(constraint))}</li>'
+            for constraint in asset.get("constraints", [])
+        )
+        notes = binding.get("shot_notes")
+        cards.append(
+            '<li class="visual-asset">'
+            f'<div class="visual-asset-heading"><div><strong>{html.escape(str(asset.get("name", asset_id)))}</strong>'
+            f'<span>{html.escape(str(asset.get("type", "untyped")))}</span></div>'
+            f'<span class="asset-visibility">{html.escape(str(binding.get("visibility", "visible")).title())}</span></div>'
+            f'{f"<p>{html.escape(str(notes))}</p>" if notes else ""}'
+            f'{f"<ul class=\"asset-constraints\">{constraints}</ul>" if constraints else ""}'
+            f'<div class="asset-references">{"".join(references)}</div></li>'
+        )
+    return (
+        '<section class="visual-assets" aria-labelledby="visual-assets-title">'
+        '<h2 id="visual-assets-title">Visual assets</h2>'
+        f'<ul>{"".join(cards)}</ul></section>'
+    )
+
+
 def create_studio_index(storyboard: dict, base: Path, deck_dir: Path,
                         shots: list[dict],
                         review_token: str | None = None) -> Path:
@@ -950,6 +1195,9 @@ def create_studio_index(storyboard: dict, base: Path, deck_dir: Path,
             f'<a href="{deck_asset_url(base / storyboard_doc, deck_dir)}">Storyboard document</a>'
         )
     bom_panel = _studio_bom_panel(storyboard, base, deck_dir)
+    visual_asset_panel = _studio_visual_asset_panel(
+        project, shots, base, deck_dir, review_token
+    )
     action_panel = ""
     action_script = ""
     if review_token is not None:
@@ -1016,10 +1264,34 @@ actionButtons.forEach((button) => button.addEventListener('click', async () => {
     actionStatus.textContent = 'Starting...';
     actionOutput.hidden = true;
     try {{
+        const payload = {{action: button.dataset.action}};
+        if (button.dataset.assetId) payload.asset_id = button.dataset.assetId;
+        if (button.dataset.referenceId) payload.reference_id = button.dataset.referenceId;
+        if (button.dataset.candidateFile) payload.candidate_file = button.dataset.candidateFile;
+        if (button.dataset.reviewerFor) {{
+            payload.reviewer = document.getElementById(button.dataset.reviewerFor).value;
+        }}
+        if (button.dataset.action === 'update-visual-asset') {{
+            const editor = button.closest('.visual-asset-summary');
+            const lines = (selector) => editor.querySelector(selector).value
+                .split('\n').map((value) => value.trim()).filter(Boolean);
+            payload.asset_patch = {{
+                type: editor.querySelector('.asset-edit-type').value,
+                name: editor.querySelector('.asset-edit-name').value,
+                description: editor.querySelector('.asset-edit-description').value,
+                constraints: lines('.asset-edit-constraints'),
+                motion_constraints: lines('.asset-edit-motion'),
+                bindings: [...editor.querySelectorAll('.asset-binding-edit')].map((row) => ({{
+                    shot_id: row.dataset.shotId,
+                    visibility: row.querySelector('.asset-binding-visibility').value,
+                    shot_notes: row.querySelector('.asset-binding-notes').value,
+                }})),
+            }};
+        }}
         const response = await fetch('/api/actions', {{
             method: 'POST',
             headers: {{'Content-Type': 'application/json', 'X-Review-Token': studioToken}},
-            body: JSON.stringify({{action: button.dataset.action}}),
+            body: JSON.stringify(payload),
         }});
         const job = await readReviewJson(response);
         if (!response.ok) throw new Error(job.error || `HTTP ${{response.status}}`);
@@ -1083,6 +1355,30 @@ fetchStatus().catch((error) => {{ actionStatus.textContent = error.message; }});
         .budget-grid strong {{ display: block; margin-top: 13px; color: #e8f1ff; font: 600 1.25rem/1.25 Georgia, serif; }}
         .budget-note {{ margin: 13px 0 0; color: #7897ae; font-size: 0.72rem; line-height: 1.5; }}
         .budget-note code {{ display: inline; margin: 0; }}
+        .visual-assets-overview {{ margin: 0 0 58px; }}
+        .visual-asset-grid {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }}
+        .visual-asset-summary {{ display: grid; gap: 8px; min-height: 112px; padding: 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: #081d31; }}
+        .visual-asset-summary > span {{ color: var(--dim); font-size: 0.72rem; text-transform: uppercase; }}
+        .asset-readiness.ready {{ color: var(--green); }} .asset-readiness.attention {{ color: var(--gold); }}
+        .asset-reference-list {{ display: grid; gap: 16px; margin-top: 8px; padding-top: 14px; border-top: 1px solid #18364e; }}
+        .asset-reference-manager, .asset-candidates {{ display: grid; gap: 12px; }}
+        .asset-canonical {{ display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; align-items: start; }}
+        .asset-canonical img, .asset-candidate img {{ width: 100%; aspect-ratio: 1; object-fit: cover; background: #020914; }}
+        .asset-canonical > div {{ display: grid; gap: 5px; min-width: 0; }} .asset-canonical span {{ color: var(--dim); font-size: 0.7rem; text-transform: uppercase; }}
+        .asset-candidate {{ display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px 12px; align-items: center; padding-top: 12px; border-top: 1px solid #18364e; }}
+        .asset-candidate img {{ grid-row: 1 / span 4; }} .asset-candidate code {{ margin: 0; }}
+        .asset-candidate label {{ color: var(--dim); font-size: 0.7rem; text-transform: uppercase; }}
+        .asset-reviewer {{ width: 100%; min-height: 34px; padding: 6px 8px; color: var(--ink); border: 1px solid #315b7c; background: #04111e; }}
+        .asset-action-button {{ justify-self: start; margin-top: 4px; }}
+        .asset-editor {{ margin-top: 8px; padding-top: 12px; border-top: 1px solid #18364e; }}
+        .asset-editor summary {{ color: var(--cyan); cursor: pointer; font-size: 0.76rem; font-weight: 800; text-transform: uppercase; }}
+        .asset-edit-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }}
+        .asset-edit-grid label {{ display: grid; gap: 5px; color: var(--dim); font-size: 0.7rem; text-transform: uppercase; }}
+        .asset-edit-grid .wide {{ grid-column: 1 / -1; }}
+        .asset-edit-grid input, .asset-edit-grid select, .asset-edit-grid textarea {{ width: 100%; min-height: 36px; padding: 7px 8px; color: var(--ink); border: 1px solid #315b7c; background: #04111e; font: inherit; }}
+        .asset-edit-grid textarea {{ min-height: 72px; resize: vertical; }}
+        .asset-binding-list {{ display: grid; gap: 8px; }}
+        .asset-binding-edit {{ display: grid; grid-template-columns: 80px 110px minmax(0, 1fr); gap: 8px; align-items: center; }}
         .shots {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }}
         .shot-card {{ min-width: 0; border: 1px solid var(--line); background: #081d31; }}
         .shot-frame {{ display: block; aspect-ratio: 16 / 9; overflow: hidden; background: #020914; }}
@@ -1100,8 +1396,8 @@ fetchStatus().catch((error) => {{ actionStatus.textContent = error.message; }});
         .review-link {{ display: flex; justify-content: space-between; margin-top: 18px; color: var(--cyan); font-size: 0.78rem; font-weight: 800; text-decoration: none; text-transform: uppercase; }}
         footer {{ display: flex; justify-content: space-between; gap: 20px; padding: 22px 0 34px; color: var(--dim); border-top: 1px solid var(--line); font-size: 0.76rem; }}
         footer a {{ color: var(--cyan); text-decoration: none; }}
-        @media (max-width: 1000px) {{ .workflow, .shots, .budget-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
-        @media (max-width: 680px) {{ header {{ grid-template-columns: 1fr; min-height: 0; padding-top: 34px; }} .completion {{ width: auto; border-left: 0; border-top: 1px solid var(--line); padding: 20px 0 0; }} .workflow, .shots, .budget-grid {{ grid-template-columns: 1fr; }} .section-head, footer, .action-panel {{ align-items: start; flex-direction: column; }} .action-panel pre {{ max-width: 100%; width: 100%; }} header, main, footer {{ width: min(100% - 28px, 1460px); }} }}
+        @media (max-width: 1000px) {{ .workflow, .shots, .budget-grid, .visual-asset-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+        @media (max-width: 680px) {{ header {{ grid-template-columns: 1fr; min-height: 0; padding-top: 34px; }} .completion {{ width: auto; border-left: 0; border-top: 1px solid var(--line); padding: 20px 0 0; }} .workflow, .shots, .budget-grid, .visual-asset-grid {{ grid-template-columns: 1fr; }} .section-head, footer, .action-panel {{ align-items: start; flex-direction: column; }} .action-panel pre {{ max-width: 100%; width: 100%; }} header, main, footer {{ width: min(100% - 28px, 1460px); }} }}
     </style>
 </head>
 <body>
@@ -1113,6 +1409,7 @@ fetchStatus().catch((error) => {{ actionStatus.textContent = error.message; }});
         <section aria-labelledby="workflow-title"><div class="section-head"><h2 id="workflow-title">Production path</h2><p>Move from the approved storyboard through picture, performance, sound, and final shot review. Each stage reflects files currently available in the project.</p></div><ol class="workflow">{stages}</ol></section>
         {action_panel}
         {bom_panel}
+        {visual_asset_panel}
         <section aria-labelledby="shots-title"><div class="section-head"><h2 id="shots-title">Shot floor</h2><p>Open any shot to inspect its frame, prompt, dialogue, sound layers, lip sync, and final render.</p></div><div class="shots">{"".join(shot_cards)}</div></section>
     </main>
     <footer><span>Generated from storyboard.json / refresh with --create-deck</span><span>{storyboard_link}</span></footer>
@@ -1202,6 +1499,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         deck_dir.mkdir(parents=True, exist_ok=True)
         project_title = storyboard.get("project", {}).get(
                 "title", "Untitled storyboard")
+        project = storyboard.get("project", {})
 
         studio_page = create_studio_index(
             storyboard, base, deck_dir, shots, review_token)
@@ -1248,6 +1546,8 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
                     previous_by_id.get(shot["id"]), review_token,
                     base, deck_dir)
                 review_script = deck_review_script(shot["id"], review_token)
+                visual_assets = _deck_visual_assets(
+                    shot, project, base, deck_dir)
 
                 page = f"""<!doctype html>
 <html lang="en">
@@ -1300,6 +1600,18 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         .dialogue-line p {{ margin: 8px 0; color: #e8f1ff; font: 1rem/1.5 Georgia, serif; }}
         .line-meta, .media-status {{ display: flex; flex-wrap: wrap; gap: 8px 16px; color: #84b8df; font-size: 0.78rem; }}
         .asset-status {{ color: #7fa5c1; font-size: 0.78rem; }}
+        .visual-assets > ul {{ display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }}
+        .visual-asset {{ padding: 16px; border-left: 3px solid #d6a84b; background: #081d31; }}
+        .visual-asset-heading {{ display: flex; justify-content: space-between; gap: 16px; }}
+        .visual-asset-heading div {{ display: grid; gap: 5px; }}
+        .visual-asset-heading span, .asset-visibility {{ color: #84b8df; font-size: 0.72rem; text-transform: uppercase; }}
+        .visual-asset p {{ margin: 12px 0; color: #c9dded; font-size: 0.86rem; line-height: 1.5; }}
+        .asset-constraints {{ margin: 12px 0; padding-left: 20px; color: #9bbbd1; font-size: 0.8rem; line-height: 1.5; }}
+        .asset-references {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }}
+        .asset-reference {{ display: grid; gap: 6px; color: #84b8df; font-size: 0.72rem; }}
+        .asset-reference img, .asset-reference-missing {{ width: 100%; aspect-ratio: 4 / 3; object-fit: contain; border: 1px solid #315b7c; background: #020914; box-shadow: none; }}
+        .asset-reference-missing {{ display: grid; place-items: center; color: #66869e; text-transform: uppercase; }}
+        .asset-readiness {{ color: #d6a84b; font-size: 0.7rem; text-transform: uppercase; }} .asset-readiness.ready {{ color: #70d49b; }} .asset-readiness.invalid {{ color: #ff9a92; }}
         .media-status {{ margin: 14px 0 10px; padding-top: 12px; border-top: 1px solid #244664; }}
         audio {{ width: 100%; height: 34px; margin-top: 10px; }}
         video {{ display: block; width: 100%; margin-top: 16px; background: #020914; border: 1px solid #315b7c; }}
@@ -1388,6 +1700,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
             <h1>{html.escape(shot['title'])}</h1>
             <p class="meta">{html.escape(' / '.join(metadata))}</p>
             <p class="synopsis">{html.escape(shot.get('synopsis', ''))}</p>
+            {visual_assets}
             <h2>Video description</h2>
             <pre>{html.escape(prompt.rstrip())}</pre>
         </article>
@@ -1752,6 +2065,82 @@ def generate_reference_anchors(storyboard: dict, api_key: str, base: Path,
         post_image(payload, api_key, out_path, f"ref:{key}")
 
 
+def generate_visual_asset_candidate(storyboard: dict, asset_id: str,
+                                    reference_id: str, api_key: str,
+                                    base: Path, *, now: str | None = None,
+                                    image_model: str | None = None,
+                                    project_dir: Path | None = None) -> Path:
+    """Generate one review-only asset anchor candidate without promotion."""
+    project = storyboard.get("project", {})
+    assets = project.get("assets", {})
+    references = project.get("reference_images", {})
+    asset = assets.get(asset_id) if isinstance(assets, dict) else None
+    if not isinstance(asset, dict):
+        raise VisualAssetError(f"unknown asset '{asset_id}'")
+    bound_reference_ids = {
+        spec.get("ref") for spec in asset.get("references", [])
+        if isinstance(spec, dict) and isinstance(spec.get("ref"), str)
+    }
+    if reference_id not in bound_reference_ids:
+        raise VisualAssetError(
+            f"reference '{reference_id}' is not bound to asset '{asset_id}'"
+        )
+    entry = references.get(reference_id) if isinstance(references, dict) else None
+    if not isinstance(entry, dict):
+        raise VisualAssetError(f"unknown reference key: {reference_id}")
+    prompt_path = _asset_path(
+        entry.get("prompt_file"), base, f"reference {reference_id} prompt"
+    )
+    canonical = _asset_path(
+        entry.get("output_file"), base, f"reference {reference_id} output"
+    )
+    if prompt_path is None or canonical is None:
+        raise VisualAssetError(f"reference '{reference_id}' has incomplete paths")
+    prompt = read_prompt_file(prompt_path)
+    model = image_model or entry.get("model", DEFAULT_IMAGE_MODEL)
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "aspect_ratio": entry.get("aspect_ratio", "16:9"),
+    }
+    quality = entry.get("quality")
+    if quality or model == DEFAULT_IMAGE_MODEL:
+        payload["quality"] = quality or DEFAULT_IMAGE_QUALITY
+    input_references, _ = resolve_references(
+        entry.get("input_images", []), references, base, append_roles=False
+    )
+    if input_references:
+        payload["input_references"] = input_references
+    timestamp = now or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    suffix = canonical.suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+        suffix = ".png"
+    project_dir = project_dir.resolve() if project_dir is not None \
+        else canonical.parent.parent
+    candidate_dir = project_dir / "images" / "candidates" / "assets" / asset_id
+    candidate = candidate_dir / f"candidate-{timestamp}{suffix}"
+    if candidate.exists() or candidate.with_suffix(".json").exists():
+        raise VisualAssetError(f"asset candidate already exists: {candidate.name}")
+    post_image(payload, api_key, candidate, f"asset:{asset_id}/{reference_id} candidate")
+    report = {
+        "schema_version": CANDIDATE_REPORT_SCHEMA_VERSION,
+        "asset_id": asset_id,
+        "reference_id": reference_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "prompt_file": prompt_path.relative_to(base).as_posix(),
+        "model": model,
+        "candidate": {
+            "file": candidate.name,
+            "sha256": sha256_file(candidate),
+            "size": candidate.stat().st_size,
+        },
+    }
+    candidate.with_suffix(".json").write_text(
+        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+    )
+    return candidate
+
+
 def generate_start_image(shot: dict, api_key: str, base: Path,
                          reference_images: dict, force: bool,
                          image_model: str | None = None,
@@ -2079,6 +2468,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--generate-sound-candidates", metavar="REQUEST_ID",
                         help="generate one review-only sound candidate set "
                              "declared by the single shot selected with --shots")
+    parser.add_argument("--generate-asset-candidate", metavar="ASSET_ID",
+                        help="generate one review-only visual asset candidate")
+    parser.add_argument("--asset-reference", metavar="REFERENCE_ID",
+                        help="configured reference anchor used with "
+                             "--generate-asset-candidate")
     parser.add_argument("--dry-run", action="store_true",
                         help="print what would be generated, submit nothing")
     parser.add_argument("--fail-fast", action="store_true",
@@ -2120,6 +2514,25 @@ def main(argv: list[str] | None = None) -> None:
     assets = storyboard.get("project", {}).get("assets", {})
     selected = set(args.shots.split(",")) if args.shots else None
     managed_shots = selected_managed_shots(storyboard, selected)
+
+    if bool(args.generate_asset_candidate) != bool(args.asset_reference):
+        die("--generate-asset-candidate and --asset-reference must be used together")
+    if args.generate_asset_candidate:
+        try:
+            validate_visual_assets(storyboard, base, selected)
+            candidate = generate_visual_asset_candidate(
+                storyboard,
+                args.generate_asset_candidate,
+                args.asset_reference,
+                api_key,
+                base,
+                image_model=args.image_model,
+                project_dir=storyboard_path.parent,
+            )
+        except VisualAssetError as exc:
+            die(f"visual asset candidate generation failed: {exc}")
+        print(f"Visual asset candidate ready: {candidate}")
+        return
 
     if args.generate_sound_candidates:
         if selected is None or len(selected) != 1:

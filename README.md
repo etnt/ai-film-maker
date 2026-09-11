@@ -386,6 +386,62 @@ full BOM. Recorded raw-clip
 `usage.cost` values are summed separately so estimates are never confused with
 the partial actual spend captured by available sidecars.
 
+### Recurring visual assets
+
+Declare identity-sensitive recurring props, wearables, vehicles, and set
+fixtures in `project.assets` instead of repeating their canonical appearance in
+shot prompts. Each asset names its type and canonical description, may identify
+an owner and anatomical attachment, and points to one or more approved entries
+from `project.reference_images`. Bind it only to shots where it matters through
+`start_image.assets`, with a visibility value and shot-specific notes:
+
+```json
+{
+  "project": {
+    "assets": {
+      "kerk_left_arm_gun": {
+        "type": "character_prop",
+        "name": "Kerk's left-arm gun",
+        "description": "A long industrial gun worn inside the left forearm.",
+        "owner": "kerk_pyrrus",
+        "attachment": {"body_part": "left_forearm", "placement": "inside", "persistent": true},
+        "references": [{"ref": "kerk_gun_sheet", "role": "Canonical gun design."}],
+        "constraints": ["Keep the gun on the anatomical left forearm."],
+        "motion_constraints": ["Do not morph or detach it during motion."]
+      }
+    }
+  },
+  "shots": [{
+    "start_image": {
+      "assets": [{"asset": "kerk_left_arm_gun", "visibility": "featured", "shot_notes": "Show both straps."}]
+    }
+  }]
+}
+```
+
+`--dry-run` validates asset IDs, bindings, paths, references, and constraints
+before generation. `--refs-only` creates missing canonical anchors;
+`--images-only` reuses existing anchors and start frames unless
+`--force-images` is supplied. Generated candidates are not approved merely
+because generation succeeded: inspect them, promote the chosen anchor, then
+regenerate only affected start frames with `--shots`.
+
+The static Studio deck is read-only for visual assets. When served with
+`--review-deck`, the overview becomes an asset manager: it can edit an existing
+asset's metadata and constraints, update its existing shot bindings, generate
+isolated reference candidates, and explicitly approve a selected candidate.
+Generation writes a timestamped image and checksum report beneath
+`images/candidates/assets/<asset-id>/`; it never replaces the canonical anchor.
+Approval requires a reviewer name, verifies the report and checksum, versions
+the previous canonical image beneath `images/versions/assets/<asset-id>/`, and
+writes an `.asset.json` provenance sidecar before publishing the candidate.
+
+Each shot page shows its bound assets, visibility, notes, constraints, and safe
+local thumbnails. `Anchor not generated` means the configured output is absent,
+while `Invalid` means the reference cannot be resolved safely. The editor is
+intentionally constrained to existing assets and bindings; adding references,
+paths, assets, or bindings remains an explicit storyboard authoring change.
+
 Generate a blinded quality/performance comparison between Raven's upstream
 profile and the four-step production candidate with one or more explicitly
 consented references:

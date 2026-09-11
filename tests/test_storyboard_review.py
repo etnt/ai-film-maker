@@ -12,6 +12,7 @@ from storyboard_review import (
     ReviewRequestError,
     StoryboardReviewServer,
     apply_review_patch,
+    apply_visual_asset_patch,
     extract_previous_final_frame,
     serve_review_deck,
 )
@@ -128,6 +129,57 @@ class StoryboardReviewTests(unittest.TestCase):
             apply_review_patch(self.storyboard, "shot-01", {
                 "sfx": [{"id": "unknown", "gain_db": -4.0}]
             })
+
+    def test_visual_asset_patch_updates_metadata_and_existing_binding(self) -> None:
+        self.storyboard["project"] = {
+            "reference_images": {"tool": {"output_file": "Project/images/tool.png"}},
+            "assets": {"arm_tool": {
+                "type": "character_prop", "name": "Tool",
+                "description": "Old", "references": [{"ref": "tool"}],
+                "constraints": [], "motion_constraints": [],
+            }},
+        }
+        self.storyboard["shots"][0]["start_image"] = {"assets": [{
+            "asset": "arm_tool", "visibility": "visible",
+        }]}
+
+        updated = apply_visual_asset_patch(
+            self.storyboard, "arm_tool", {
+                "name": "Forearm tool", "description": "Revised",
+                "type": "character_prop", "constraints": ["Keep attached."],
+                "motion_constraints": ["Do not detach."],
+                "bindings": [{
+                    "shot_id": "shot-01", "visibility": "featured",
+                    "shot_notes": "Show both straps.",
+                }],
+            }, self.base,
+        )
+
+        self.assertEqual(updated["project"]["assets"]["arm_tool"]["name"], "Forearm tool")
+        binding = updated["shots"][0]["start_image"]["assets"][0]
+        self.assertEqual(binding["visibility"], "featured")
+        self.assertEqual(binding["shot_notes"], "Show both straps.")
+        self.assertEqual(self.storyboard["project"]["assets"]["arm_tool"]["name"], "Tool")
+
+    def test_visual_asset_patch_rejects_unknown_fields_and_bindings(self) -> None:
+        self.storyboard["project"] = {"assets": {"arm_tool": {
+            "type": "character_prop", "name": "Tool", "description": "Old",
+            "references": [],
+        }}}
+        with self.assertRaisesRegex(ReviewRequestError, "fields"):
+            apply_visual_asset_patch(
+                self.storyboard, "arm_tool", {"output_file": "outside.png"}, self.base
+            )
+        with self.assertRaisesRegex(ReviewRequestError, "existing binding"):
+            apply_visual_asset_patch(
+                self.storyboard, "arm_tool", {
+                    "name": "Tool", "description": "Old",
+                    "type": "character_prop", "constraints": [],
+                    "motion_constraints": [],
+                    "bindings": [{"shot_id": "shot-01", "visibility": "visible"}],
+                }, self.base,
+            )
+
         with self.assertRaises(ReviewRequestError):
             apply_review_patch(self.storyboard, "shot-01", {
                 "dialogue": [{"id": "line-01", "delivery": "on_screen"}]
@@ -312,6 +364,112 @@ class StoryboardReviewTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][-2:], ["--shots", "shot-01"])
         with self.assertRaises(ReviewRequestError):
             server.start_action("render-clips", shot_id="missing-shot")
+        server.server_close()
+
+    def test_visual_asset_candidate_action_uses_isolated_runner_command(self) -> None:
+        self.storyboard["project"] = {
+            "reference_images": {
+                "tool_sheet": {
+                    "prompt_file": "Project/prompts/ref-tool.txt",
+                    "output_file": "Project/images/ref-tool.png",
+                },
+            },
+            "assets": {
+                "left_arm_tool": {
+                    "references": [{"ref": "tool_sheet"}],
+                },
+            },
+        }
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token", api_key="key",
+        )
+
+        with mock.patch(
+            "storyboard_review.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout="candidate ready"),
+        ) as run:
+            server.start_action(
+                "generate-visual-asset-candidate",
+                asset_id="left_arm_tool",
+                reference_id="tool_sheet",
+            )
+            self.assertTrue(completed.wait(1))
+
+        command = run.call_args.args[0]
+        self.assertIn("--generate-asset-candidate", command)
+        self.assertIn("left_arm_tool", command)
+        self.assertIn("--asset-reference", command)
+        self.assertNotIn("--force-images", command)
+        self.assertEqual(server.action_status()["status"], "succeeded")
+        server.server_close()
+
+    def test_visual_asset_approval_targets_configured_canonical(self) -> None:
+        self.storyboard["project"] = {
+            "reference_images": {
+                "tool_sheet": {
+                    "prompt_file": "Project/prompts/ref-tool.txt",
+                    "output_file": "Project/images/ref-tool.png",
+                },
+            },
+            "assets": {
+                "left_arm_tool": {
+                    "references": [{"ref": "tool_sheet"}],
+                },
+            },
+        }
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token",
+        )
+
+        with mock.patch(
+            "storyboard_review.approve_visual_asset_candidate",
+            return_value=self.project / "images" / "ref-tool.asset.json",
+        ) as approve:
+            server.start_action(
+                "approve-visual-asset-candidate",
+                asset_id="left_arm_tool",
+                reference_id="tool_sheet",
+                candidate_file="candidate-20260911T130000Z.png",
+                reviewer="Test Reviewer",
+            )
+            self.assertTrue(completed.wait(1))
+
+        self.assertEqual(
+            approve.call_args.kwargs["canonical"],
+            (self.base / "Project/images/ref-tool.png").resolve(),
+        )
+        self.assertEqual(approve.call_args.kwargs["reference_id"], "tool_sheet")
+        self.assertEqual(server.action_status()["status"], "succeeded")
+        server.server_close()
+
+    def test_visual_asset_actions_reject_unbound_reference(self) -> None:
+        self.storyboard["project"] = {
+            "reference_images": {"tool_sheet": {"output_file": "Project/images/ref.png"}},
+            "assets": {"left_arm_tool": {"references": []}},
+        }
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(), token="test-token", api_key="key",
+        )
+
+        with self.assertRaisesRegex(ReviewRequestError, "not bound"):
+            server.start_action(
+                "generate-visual-asset-candidate",
+                asset_id="left_arm_tool",
+                reference_id="tool_sheet",
+            )
         server.server_close()
 
     def test_generate_voice_action_runs_selected_shot_only(self) -> None:

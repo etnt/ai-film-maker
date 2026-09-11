@@ -93,6 +93,12 @@ the same description produce different people. Lock identity with pixels:
 ## Cross-image prompt consistency
 
 - Same character identity block everywhere (image prompts).
+- Put recurring prop, wearable, vehicle, or set-fixture identity in a declared
+   visual asset with canonical references and constraints. Bind that asset to
+   each relevant shot; do not duplicate its design prose in every prompt.
+- Shot image prompts describe composition, visibility, and current action. The
+   runner appends reference roles and asset continuity constraints in a stable
+   order, so authored prompts must not contradict those bindings.
 - Same era anchor and style tail everywhere.
 - Recurring visual motif + sound anchor across shots make the edit feel authored.
 
