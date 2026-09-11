@@ -179,7 +179,12 @@ function presentShotJob(job) {{
     shotActionButtons.forEach((button) => {{
         button.disabled = running || button.dataset.blocked === 'true';
     }});
-    if (!shotActionStatus || job.status === 'idle') return;
+    if (!shotActionStatus) return;
+    if (job.status === 'idle') {{
+        shotActionStatus.textContent = 'Ready.';
+        shotActionStatus.className = 'shot-action-status';
+        return;
+    }}
     const sound = job.sound_id ? ` / ${{job.sound_id}}` : '';
     const label = job.shot_id ? `${{job.action.replaceAll('-', ' ')}} / ${{job.shot_id}}${{sound}}` :
         job.action.replaceAll('-', ' ');
@@ -191,6 +196,14 @@ function presentShotJob(job) {{
         shotActionOutput.textContent = job.output;
     }}
     if (shotActionRefresh) shotActionRefresh.hidden = job.status !== 'succeeded';
+}}
+
+function presentReviewServerError(error) {{
+    shotActionButtons.forEach((button) => {{ button.disabled = true; }});
+    if (!shotActionStatus) return;
+    shotActionStatus.textContent =
+        `Review server unavailable. Reopen this page from the active review-server URL. (${{error.message}})`;
+    shotActionStatus.className = 'shot-action-status failed';
 }}
 
 async function fetchShotActionStatus(refreshOnSuccess = false) {{
@@ -252,6 +265,10 @@ shotActionButtons.forEach((button) => button.addEventListener('click', async () 
         presentShotJob(job);
         shotActionPollTimer = setTimeout(() => fetchShotActionStatus(true), 500);
     }} catch (error) {{
+        if (error instanceof TypeError) {{
+            presentReviewServerError(error);
+            return;
+        }}
         shotActionStatus.textContent = error.message;
         shotActionStatus.className = 'shot-action-status failed';
         shotActionButtons.forEach((item) => {{
@@ -261,7 +278,7 @@ shotActionButtons.forEach((button) => button.addEventListener('click', async () 
 }}));
 if (shotActionRefresh) shotActionRefresh.addEventListener('click', () => location.reload());
 if (shotActionButtons.length) {{
-    fetchShotActionStatus().catch((error) => {{ shotActionStatus.textContent = error.message; }});
+    fetchShotActionStatus().catch(presentReviewServerError);
 }}
 document.querySelectorAll('.gain-control').forEach((control) => {{
     const slider = control.querySelector('.gain-slider');
@@ -493,7 +510,7 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
                       confirm_message: str | None = None) -> str:
         blocked_attributes = (
             f' data-blocked="true" disabled title="{html.escape(blocked, quote=True)}"'
-            if blocked else ' data-blocked="false"'
+            if blocked else ' data-blocked="false" disabled'
         )
         sound_attribute = (
             f' data-sound-id="{html.escape(sound_id, quote=True)}"'
@@ -696,7 +713,7 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
         '<p>Run this shot only. Existing outputs are reused.</p></div>'
         f'{sounds}<div class="shot-action-buttons">{"".join(actions)}</div>'
         '<span id="shot-action-status" class="shot-action-status" aria-live="polite">'
-        'Ready.</span><button id="shot-action-refresh" type="button" hidden>'
+        'Connecting to review server...</span><button id="shot-action-refresh" type="button" hidden>'
         'Refresh shot</button><pre id="shot-action-output" hidden></pre></section>'
     )
 

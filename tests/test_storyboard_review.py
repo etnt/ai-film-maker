@@ -314,6 +314,34 @@ class StoryboardReviewTests(unittest.TestCase):
             server.start_action("render-clips", shot_id="missing-shot")
         server.server_close()
 
+    def test_generate_voice_action_runs_selected_shot_only(self) -> None:
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token",
+        )
+
+        with mock.patch(
+            "storyboard_review.subprocess.run",
+            return_value=SimpleNamespace(
+                returncode=0,
+                stdout="Dialogue generation complete: 1 generated, 0 reused.",
+            ),
+        ) as run:
+            server.start_action("generate-dialogue", shot_id="shot-01")
+            self.assertTrue(completed.wait(1))
+
+        command = run.call_args.args[0]
+        self.assertIn("--voices-only", command)
+        self.assertEqual(command[-2:], ["--shots", "shot-01"])
+        self.assertEqual(server.action_status()["status"], "succeeded")
+        server.server_close()
+
     def test_extracts_previous_shot_final_frame_to_declared_start_image(self) -> None:
         previous_clip = self.project / "clips" / "raw" / "shot-00.mp4"
         previous_clip.parent.mkdir(parents=True)
