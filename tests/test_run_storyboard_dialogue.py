@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import io
 import json
 import tempfile
@@ -340,7 +341,7 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertLess(media_start, audio_start)
         self.assertLess(media_end, article_start)
 
-    def test_deck_shows_raw_video_below_start_image_until_final_exists(self) -> None:
+    def test_deck_shows_muted_raw_video_alongside_final(self) -> None:
         image = self.project / "images" / "shot-01.png"
         image.parent.mkdir()
         image.write_bytes(b"image")
@@ -351,6 +352,9 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         raw_video = self.project / "clips" / "raw" / "shot-01.mp4"
         raw_video.parent.mkdir(parents=True)
         raw_video.write_bytes(b"raw video")
+        final_video = self.project / "clips" / "final" / "shot-01.mp4"
+        final_video.parent.mkdir(parents=True)
+        final_video.write_bytes(b"final video")
 
         deck = self.project / "deck"
         run_storyboard.create_deck(
@@ -359,13 +363,18 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         )
         page = (deck / "shot-01.html").read_text(encoding="utf-8")
 
-        self.assertIn('id="final-video" class="raw-video" controls muted', page)
+        self.assertIn(
+            '<input id="raw-video-muted" type="checkbox" checked>', page
+        )
+        self.assertIn("Mute raw video", page)
+        self.assertIn("rawVideo.muted = rawVideoMute.checked", page)
+        self.assertIn('id="raw-video" controls muted', page)
         self.assertIn('src="../clips/raw/shot-01.mp4"', page)
+        self.assertIn('id="final-video" controls', page)
+        self.assertIn('src="../clips/final/shot-01.mp4"', page)
         self.assertIn("Start frame for First shot", page)
-        self.assertLess(page.index("Start frame for First shot"), page.index('class="raw-video"'))
-        self.assertLess(page.index('<section class="audio-review">'), page.index('class="raw-video"'))
-        self.assertIn("video.muted = false", page)
-        self.assertIn("video.removeAttribute('muted')", page)
+        self.assertLess(page.index("Start frame for First shot"), page.index('id="raw-video"'))
+        self.assertLess(page.index('<section class="audio-review">'), page.index('id="raw-video"'))
 
     def test_deck_starts_with_missing_production_assets(self) -> None:
         self.storyboard["project"].update({
@@ -392,6 +401,7 @@ class RunStoryboardDialogueTests(unittest.TestCase):
     def test_review_shot_offers_only_missing_asset_actions(self) -> None:
         self.storyboard["shots"][0]["title"] = "First shot"
         self.storyboard["shots"][0]["video"]["model"] = "minimax/hailuo-3"
+        self.storyboard["shots"][0]["video"]["duration"] = 8
         self.storyboard["shots"][0]["start_image"] = {
             "output_file": "Project/images/shot-01.png"
         }
@@ -408,6 +418,8 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn('data-action="render-clips" data-confirm="true"', page)
         self.assertIn('<option value="minimax/hailuo-3" selected>', page)
         self.assertIn('<option value="kwaivgi/kling-v3.0-std">', page)
+        self.assertIn('<option value="google/veo-3.1-fast">', page)
+        self.assertNotIn("bytedance/seedance-2.0", page)
         self.assertIn("payload.video_model", page)
         self.assertIn(
             ".shot-action-status.running { color: #f2c94c; font-size: 1rem; font-weight: 700; }",
@@ -416,6 +428,60 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn('data-action="build-mixes" data-confirm="false" data-blocked="true" disabled', page)
         self.assertIn('data-action="build-finals" data-confirm="false" data-blocked="true" disabled', page)
         self.assertIn('id="render-mix" type="button" disabled', page)
+
+    def test_review_shot_disables_models_with_incompatible_duration(self) -> None:
+        self.storyboard["shots"][0]["title"] = "First shot"
+        self.storyboard["shots"][0]["video"].update({
+            "duration": 10,
+            "model": "minimax/hailuo-3",
+        })
+        self.storyboard["shots"][0]["start_image"] = {
+            "output_file": "Project/images/shot-01.png",
+        }
+        deck = self.project / "deck"
+
+        run_storyboard.create_deck(
+            self.storyboard, self.base.resolve(), deck, None,
+            review_token="test-token",
+        )
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+
+        self.assertIn(
+            '<option value="google/veo-3.1-fast" disabled>', page
+        )
+        self.assertIn("requires 4, 6, 8s", page)
+        self.assertNotIn("bytedance/seedance-2.0", page)
+
+    def test_review_shot_can_use_previous_shot_final_frame(self) -> None:
+        current = self.storyboard["shots"][0]
+        current["id"] = "shot-02"
+        current["title"] = "Second shot"
+        current["start_image"] = {
+            "output_file": "Project/images/shot-02.png",
+        }
+        previous = copy.deepcopy(current)
+        previous["id"] = "shot-01"
+        previous["title"] = "First shot"
+        previous["start_image"]["output_file"] = "Project/images/shot-01.png"
+        previous["video"]["output_file"] = "Project/clips/raw/shot-01.mp4"
+        self.storyboard["shots"].insert(0, previous)
+        previous_clip = self.project / "clips" / "raw" / "shot-01.mp4"
+        previous_clip.parent.mkdir(parents=True)
+        previous_clip.write_bytes(b"video")
+
+        deck = self.project / "deck"
+        run_storyboard.create_deck(
+            self.storyboard, self.base.resolve(), deck, None,
+            review_token="test-token",
+        )
+        page = (deck / "shot-02.html").read_text(encoding="utf-8")
+
+        self.assertIn('data-action="use-previous-final-frame"', page)
+        self.assertIn("Use previous final frame", page)
+        self.assertIn(
+            "Replace this shot&#x27;s start image with the last frame of shot-01?",
+            page,
+        )
 
     def test_review_shot_offers_supported_sound_candidates_only(self) -> None:
         self.storyboard["shots"][0]["title"] = "First shot"

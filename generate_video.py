@@ -103,6 +103,21 @@ HTTP_ERROR_HINTS = {
 }
 
 
+def http_error_hint(status: int, message: str) -> str:
+    normalized = message.casefold()
+    if status == 400 and (
+        "inputimagesensitivecontentdetected" in normalized
+        or "may contain real person" in normalized
+    ):
+        return (
+            "the provider's privacy safety filter rejected the input image as "
+            "possibly depicting a real person; retrying the same image with "
+            "this model is unlikely to help — use another provider or a source "
+            "image accepted by the provider's policy"
+        )
+    return HTTP_ERROR_HINTS.get(status, "unexpected HTTP status")
+
+
 def http_request_json(url: str, api_key: str | None, payload: dict | None = None,
                       timeout: int = 120, attempts: int | None = None,
                       context: str | None = None) -> dict:
@@ -143,7 +158,7 @@ def http_request_json(url: str, api_key: str | None, payload: dict | None = None
                 message = detail.get("error", {}).get("message") or json.dumps(detail)
             except (ValueError, AttributeError):
                 message = body or exc.reason
-            hint = HTTP_ERROR_HINTS.get(exc.code, "unexpected HTTP status")
+            hint = http_error_hint(exc.code, str(message))
             if exc.code in TRANSIENT_HTTP_CODES and attempt < attempts:
                 last_reason = f"HTTP {exc.code}: {message[:120]}"
                 continue

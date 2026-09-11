@@ -12,6 +12,7 @@ from storyboard_review import (
     ReviewRequestError,
     StoryboardReviewServer,
     apply_review_patch,
+    extract_previous_final_frame,
     serve_review_deck,
 )
 
@@ -305,7 +306,72 @@ class StoryboardReviewTests(unittest.TestCase):
             server.start_action("render-clips", shot_id="missing-shot")
         server.server_close()
 
+    def test_extracts_previous_shot_final_frame_to_declared_start_image(self) -> None:
+        previous_clip = self.project / "clips" / "raw" / "shot-00.mp4"
+        previous_clip.parent.mkdir(parents=True)
+        previous_clip.write_bytes(b"video")
+        target = self.project / "images" / "shot-01.png"
+        self.storyboard["shots"][0]["start_image"] = {
+            "output_file": "Project/images/shot-01.png",
+        }
+        self.storyboard["shots"].insert(0, {
+            "id": "shot-00",
+            "video": {"output_file": "Project/clips/raw/shot-00.mp4"},
+        })
+
+        def write_frame(command, **kwargs):
+            Path(command[-1]).write_bytes(b"png frame")
+            return SimpleNamespace(returncode=0, stdout="")
+
+        with mock.patch("storyboard_review.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch("storyboard_review.subprocess.run", side_effect=write_frame) as run:
+            source, output = extract_previous_final_frame(
+                self.storyboard, "shot-01", self.base
+            )
+
+        self.assertEqual(source, previous_clip.resolve())
+        self.assertEqual(output, target.resolve())
+        self.assertEqual(target.read_bytes(), b"png frame")
+        command = run.call_args.args[0]
+        self.assertIn("-sseof", command)
+        self.assertIn("reverse", command)
+        self.assertEqual(command[command.index("-frames:v") + 1], "1")
+
+    def test_studio_action_extracts_previous_frame_and_refreshes_deck(self) -> None:
+        completed = threading.Event()
+        render_deck = mock.Mock(side_effect=lambda *args, **kwargs: completed.set())
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=render_deck,
+            token="test-token",
+        )
+        source = self.project / "clips" / "raw" / "shot-00.mp4"
+        target = self.project / "images" / "shot-01.png"
+
+        with mock.patch(
+            "storyboard_review.extract_previous_final_frame",
+            return_value=(source, target),
+        ) as extract:
+            job = server.start_action(
+                "use-previous-final-frame", shot_id="shot-01"
+            )
+            self.assertTrue(completed.wait(1))
+
+        self.assertEqual(job["action"], "use-previous-final-frame")
+        self.assertEqual(server.action_status()["status"], "succeeded")
+        extract.assert_called_once()
+        render_deck.assert_called_once()
+        server.server_close()
+
     def test_studio_action_uses_trusted_video_model_profile(self) -> None:
+        self.storyboard["shots"][0]["video"]["duration"] = 8
+        self.storyboard_path.write_text(
+            json.dumps(self.storyboard), encoding="utf-8"
+        )
         completed = threading.Event()
         server = StoryboardReviewServer(
             ("127.0.0.1", 0),
@@ -341,6 +407,71 @@ class StoryboardReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ReviewRequestError, "only valid for render-clips"):
             server.start_action(
                 "validate-audio", video_model="kwaivgi/kling-v3.0-std"
+            )
+        server.server_close()
+
+    def test_studio_action_uses_720p_for_veo_fast(self) -> None:
+        self.storyboard["shots"][0]["video"]["duration"] = 8
+        self.storyboard_path.write_text(
+            json.dumps(self.storyboard), encoding="utf-8"
+        )
+        for model in ("google/veo-3.1-fast",):
+            with self.subTest(model=model):
+                completed = threading.Event()
+                server = StoryboardReviewServer(
+                    ("127.0.0.1", 0),
+                    storyboard_path=self.storyboard_path,
+                    base=self.base,
+                    deck_dir=self.deck,
+                    selected=None,
+                    render_deck=mock.Mock(
+                        side_effect=lambda *args, **kwargs: completed.set()
+                    ),
+                    token="test-token",
+                )
+                with mock.patch(
+                    "storyboard_review.subprocess.run",
+                    return_value=SimpleNamespace(
+                        returncode=0, stdout="clip rendered"
+                    ),
+                ) as run:
+                    server.start_action(
+                        "render-clips", shot_id="shot-01", video_model=model
+                    )
+                    self.assertTrue(completed.wait(1))
+
+                command = run.call_args.args[0]
+                self.assertEqual(
+                    command[command.index("--video-model") + 1], model
+                )
+                self.assertEqual(
+                    command[command.index("--video-resolution") + 1], "720p"
+                )
+                server.server_close()
+
+    def test_studio_action_rejects_incompatible_video_duration(self) -> None:
+        self.storyboard["shots"][0]["video"]["duration"] = 10
+        self.storyboard_path.write_text(
+            json.dumps(self.storyboard), encoding="utf-8"
+        )
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=mock.Mock(),
+            token="test-token",
+        )
+
+        with self.assertRaisesRegex(
+            ReviewRequestError,
+            r"google/veo-3\.1-fast does not support 10s",
+        ):
+            server.start_action(
+                "render-clips",
+                shot_id="shot-01",
+                video_model="google/veo-3.1-fast",
             )
         server.server_close()
 

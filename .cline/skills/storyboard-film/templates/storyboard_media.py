@@ -30,6 +30,8 @@ MIX_POLICY_VERSION = 6
 MIX_SAMPLE_RATE = 48_000
 MIX_CHANNELS = 2
 DEFAULT_TAIL_MARGIN_SECONDS = 0.25
+RAW_VIDEO_UNDERRUN_TOLERANCE_SECONDS = 0.1
+RAW_VIDEO_OVERRUN_TOLERANCE_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
@@ -631,11 +633,13 @@ def mux_shot_video(
     duration = _shot_duration(shot)
     raw_probe = probe_media(raw_video)
     if raw_probe.video_streams != 1 \
-            or abs(raw_probe.duration_seconds - duration) > 0.1:
+            or raw_probe.duration_seconds < duration - RAW_VIDEO_UNDERRUN_TOLERANCE_SECONDS \
+            or raw_probe.duration_seconds > duration + RAW_VIDEO_OVERRUN_TOLERANCE_SECONDS:
         raise _failure(
             AudioErrorCode.OUTPUT_TOO_LONG,
             str(raw_video),
-            "raw clip must contain one video stream with the shot duration",
+            "raw clip must contain one video stream within the supported "
+            "shot-duration tolerance",
         )
     if not _probe_matches(mix_path, duration, audio=1, video=0, tolerance=0.03):
         raise _failure(

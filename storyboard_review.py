@@ -8,6 +8,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -49,8 +50,9 @@ STUDIO_ACTION_FLAGS = {
     "generate-sound-candidates": "--generate-sound-candidates",
 }
 VIDEO_RENDER_PROFILES = {
-    "minimax/hailuo-3": "2K",
-    "kwaivgi/kling-v3.0-std": "720p",
+    "minimax/hailuo-3": {"resolution": "2K", "durations": range(5, 16)},
+    "kwaivgi/kling-v3.0-std": {"resolution": "720p", "durations": range(3, 16)},
+    "google/veo-3.1-fast": {"resolution": "720p", "durations": (4, 6, 8)},
 }
 PATCH_FIELDS = frozenset({
     "start_seconds",
@@ -215,6 +217,70 @@ def atomic_write_storyboard(path: Path, storyboard: Mapping[str, Any]) -> None:
         raise
 
 
+def extract_previous_final_frame(storyboard: Mapping[str, Any], shot_id: str,
+                                 base: Path) -> tuple[Path, Path]:
+    shots = storyboard.get("shots", [])
+    shot_index = next(
+        (index for index, shot in enumerate(shots) if shot.get("id") == shot_id),
+        None,
+    )
+    if shot_index is None:
+        raise ReviewRequestError(f"unknown shot id: {shot_id}")
+    if shot_index == 0:
+        raise ReviewRequestError("the first shot has no previous shot")
+    shot = shots[shot_index]
+    previous = shots[shot_index - 1]
+    source_values = (
+        previous.get("video", {}).get("output_file"),
+        previous.get("audio", {}).get("output_file"),
+    )
+    sources = [
+        (base / value).resolve()
+        for value in source_values
+        if isinstance(value, str) and value
+    ]
+    source = next(
+        (path for path in sources
+         if path.is_relative_to(base.resolve()) and path.is_file()),
+        None,
+    )
+    target_value = shot.get("start_image", {}).get("output_file")
+    if not isinstance(target_value, str) or not target_value:
+        raise ReviewRequestError(f"{shot_id} has no declared start image")
+    target = (base / target_value).resolve()
+    if not target.is_relative_to(base.resolve()):
+        raise ReviewRequestError(f"unsafe start image path for {shot_id}")
+    if source is None:
+        raise ReviewRequestError(
+            f"the previous shot {previous.get('id')} has no rendered clip"
+        )
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise ReviewRequestError("ffmpeg is required to extract a continuity frame")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(
+        f".{target.stem}.{secrets.token_hex(6)}{target.suffix}"
+    )
+    command = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+        "-sseof", "-1", "-i", str(source),
+        "-map", "0:v:0", "-vf", "reverse", "-frames:v", "1",
+        str(temporary),
+    ]
+    try:
+        result = subprocess.run(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, check=False,
+        )
+        if result.returncode != 0 or not temporary.is_file():
+            detail = result.stdout.strip() or "FFmpeg produced no image"
+            raise ReviewRequestError(f"could not extract final frame: {detail}")
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return source, target
+
+
 def promote_sound_request(storyboard: dict[str, Any], shot_id: str,
                           sound_id: str) -> bool:
     shot = next(
@@ -274,7 +340,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                      reviewer: str | None = None,
                      video_model: str | None = None) -> dict[str, Any]:
         flag = STUDIO_ACTION_FLAGS.get(action)
-        if flag is None and action != "approve-sound-candidate":
+        if flag is None and action not in {
+            "approve-sound-candidate", "use-previous-final-frame"}:
             raise ReviewRequestError(f"unknown studio action: {action}")
         if video_model is not None:
             if action != "render-clips":
@@ -284,6 +351,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             if video_model not in VIDEO_RENDER_PROFILES:
                 raise ReviewRequestError(f"unsupported video model: {video_model}")
         storyboard = None
+        selected_shot = None
         approval: tuple[Path, Path, float, float, str] | None = None
         if shot_id is not None:
             if not isinstance(shot_id, str) or not shot_id:
@@ -300,6 +368,23 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 self.selected is not None and shot_id not in self.selected
             ):
                 raise ReviewRequestError(f"unknown shot id: {shot_id}")
+            selected_shot = next(
+                shot for shot in storyboard["shots"] if shot.get("id") == shot_id
+            )
+        if video_model is not None:
+            duration = selected_shot.get("video", {}).get("duration") \
+                if selected_shot is not None else None
+            supported = VIDEO_RENDER_PROFILES[video_model]["durations"]
+            if duration not in supported:
+                values = ", ".join(str(value) for value in supported)
+                raise ReviewRequestError(
+                    f"{video_model} does not support {duration}s; "
+                    f"supported durations: {values}s"
+                )
+        if action == "use-previous-final-frame" and shot_id is None:
+            raise ReviewRequestError(
+                "use-previous-final-frame requires shot_id"
+            )
         if action in {"generate-sound-candidates", "approve-sound-candidate"}:
             if shot_id is None or not isinstance(sound_id, str) or not sound_id:
                 raise ReviewRequestError(
@@ -387,6 +472,31 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     shot_id: str | None, sound_id: str | None,
                     approval: tuple[Path, Path, float, float, str] | None,
                     video_model: str | None) -> None:
+        if action == "use-previous-final-frame":
+            assert shot_id is not None
+            try:
+                with self.render_lock:
+                    storyboard = json.loads(
+                        self.storyboard_path.read_text(encoding="utf-8")
+                    )
+                    source, target = extract_previous_final_frame(
+                        storyboard, shot_id, self.base
+                    )
+                    self.render_deck(
+                        storyboard, self.base, self.deck_dir, self.selected,
+                        review_token=self.review_token,
+                    )
+                output = f"Start image replaced from {source}: {target}"
+                status = "succeeded"
+            except Exception as exc:
+                output = str(exc)
+                status = "failed"
+            with self.action_lock:
+                if self.action_job and self.action_job.get("id") == job_id:
+                    self.action_job.update({
+                        "action": action, "status": status, "output": output,
+                    })
+            return
         if action == "approve-sound-candidate":
             assert approval is not None
             candidate, output_path, trim_start, trim_end, reviewer = approval
@@ -432,7 +542,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         if video_model is not None:
             command.extend((
                 "--video-model", video_model,
-                "--video-resolution", VIDEO_RENDER_PROFILES[video_model],
+                "--video-resolution",
+                str(VIDEO_RENDER_PROFILES[video_model]["resolution"]),
             ))
         if shot_id is not None:
             command.extend(("--shots", shot_id))

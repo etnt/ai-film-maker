@@ -273,6 +273,14 @@ document.querySelectorAll('.acoustic-control').forEach((control) => {{
     slider.addEventListener('input', () => {{ output.value = slider.value; }});
 }});
 const renderMixButton = document.querySelector('#render-mix');
+const rawVideoMute = document.querySelector('#raw-video-muted');
+const rawVideo = document.querySelector('#raw-video');
+if (rawVideoMute && rawVideo) {{
+    rawVideo.muted = rawVideoMute.checked;
+    rawVideoMute.addEventListener('change', () => {{
+        rawVideo.muted = rawVideoMute.checked;
+    }});
+}}
 if (renderMixButton) renderMixButton.addEventListener('click', async () => {{
     const button = renderMixButton;
     const status = document.querySelector('#render-status');
@@ -303,10 +311,9 @@ if (renderMixButton) renderMixButton.addEventListener('click', async () => {{
         const video = document.querySelector('#final-video');
         if (video && result.final_url) {{
             video.src = `${{result.final_url}}?review=${{Date.now()}}`;
-            video.muted = false;
-            video.removeAttribute('muted');
-            video.classList.remove('raw-video');
             video.load();
+        }} else if (result.final_url) {{
+            location.reload();
         }}
         status.textContent = 'Rendered and saved.';
         status.className = 'render-status success';
@@ -391,13 +398,17 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
                   f'src="{deck_asset_url(mix, deck_dir)}"></audio>'
                   if mix_ready and mix is not None else "")
     raw_video_player = (
-        f'<video id="final-video" class="raw-video" controls muted preload="metadata" '
-        f'src="{deck_asset_url(raw_video, deck_dir)}"></video>'
-        if raw_video_ready and not final_ready and raw_video is not None else ""
+        '<div class="clip-review"><h3>Raw clip</h3>'
+        '<label class="raw-video-mute"><input id="raw-video-muted" '
+        'type="checkbox" checked> Mute raw video</label>'
+        f'<video id="raw-video" controls muted preload="metadata" '
+        f'src="{deck_asset_url(raw_video, deck_dir)}"></video></div>'
+        if raw_video_ready and raw_video is not None else ""
     )
     final_player = (
+        '<div class="clip-review"><h3>Final clip</h3>'
         f'<video id="final-video" controls preload="metadata" '
-        f'src="{deck_asset_url(final, deck_dir)}"></video>'
+        f'src="{deck_asset_url(final, deck_dir)}"></video></div>'
         if final_ready and final is not None else ""
     )
     render_blockers = []
@@ -428,7 +439,7 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
         f'<span>Raw clip {"ready" if raw_video_ready else "missing"}</span>'
         f'<span>Mix {"ready" if mix_ready else "missing"}</span>'
         f'<span>Final clip {"ready" if final_ready else "missing"}</span>'
-        f'</div>{mix_player}{review_controls}{final_player or raw_video_player}</section>'
+        f'</div>{mix_player}{review_controls}{raw_video_player}{final_player}</section>'
     )
 
 
@@ -463,6 +474,7 @@ def _studio_shot_state(shot: dict, base: Path) -> dict[str, object]:
 
 
 def deck_shot_actions(shot: dict, state: dict[str, object],
+                      previous_shot: dict | None,
                       review_token: str | None, base: Path,
                       deck_dir: Path) -> str:
     if review_token is None:
@@ -603,23 +615,51 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
     dialogue_ready = int(state["dialogue_ready"]) == int(state["dialogue_total"])
     layers_ready = int(state["layers_ready"]) == int(state["layers_total"])
     audio_ready = dialogue_ready and layers_ready
+    if previous_shot is not None:
+        previous_video = previous_shot.get("video", {}).get("output_file")
+        previous_final = previous_shot.get("audio", {}).get("output_file")
+        previous_ready = (
+            _deck_file_ready(base, previous_video)
+            or _deck_file_ready(base, previous_final)
+        )
+        if previous_ready and shot.get("start_image", {}).get("output_file"):
+            button_markup_value = button_markup(
+                "use-previous-final-frame",
+                "Use previous final frame",
+                confirm=True,
+                confirm_message=(
+                    "Replace this shot's start image with the last frame of "
+                    f"{previous_shot.get('id', 'the previous shot')}? Existing "
+                    "video renders will not be changed."
+                ),
+            )
+            actions.append(button_markup_value)
     if int(state["dialogue_ready"]) < int(state["dialogue_total"]):
         button("generate-dialogue", "Generate voice")
     if not state["clip"] and shot.get("video", {}).get("output_file"):
         configured_model = shot.get("video", {}).get("model")
+        configured_duration = shot.get("video", {}).get("duration")
         video_models = (
-            ("minimax/hailuo-3", "Hailuo 3"),
-            ("kwaivgi/kling-v3.0-std", "Kling 3.0 Standard"),
+            ("minimax/hailuo-3", "Hailuo 3", range(5, 16)),
+            ("kwaivgi/kling-v3.0-std", "Kling 3.0 Standard", range(3, 16)),
+            ("google/veo-3.1-fast", "Veo 3.1 Fast", (4, 6, 8)),
         )
-        options = "".join(
-            f'<option value="{html.escape(model, quote=True)}"'
-            f'{" selected" if model == configured_model else ""}>'
-            f'{html.escape(label)} ({html.escape(model)})</option>'
-            for model, label in video_models
-        )
+        options = []
+        for model, label, durations in video_models:
+            compatible = configured_duration in durations
+            duration_note = "" if compatible else (
+                f" - requires {', '.join(str(value) for value in durations)}s"
+            )
+            options.append(
+                f'<option value="{html.escape(model, quote=True)}"'
+                f'{" selected" if model == configured_model and compatible else ""}'
+                f'{" disabled" if not compatible else ""}>'
+                f'{html.escape(label)} ({html.escape(model)})'
+                f'{html.escape(duration_note)}</option>'
+            )
         actions.append(
             '<div class="video-render-control"><label>Video model '
-            f'<select class="video-model-select">{options}</select></label>'
+            f'<select class="video-model-select">{"".join(options)}</select></label>'
             f'{button_markup("render-clips", "Render video", confirm=True)}</div>'
         )
     if not state["mix"] and audio.get("mix_file"):
@@ -1123,6 +1163,12 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         studio_page = create_studio_index(
             storyboard, base, deck_dir, shots, review_token)
 
+        all_shots = storyboard["shots"]
+        previous_by_id = {
+            shot["id"]: all_shots[index - 1] if index > 0 else None
+            for index, shot in enumerate(all_shots)
+        }
+
         for index, shot in enumerate(shots):
                 image_path = base / shot["start_image"]["output_file"]
 
@@ -1155,7 +1201,8 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
                 audio_section = deck_audio_section(
                     storyboard, shot, base, deck_dir, review_token)
                 shot_actions = deck_shot_actions(
-                    shot, _studio_shot_state(shot, base), review_token,
+                    shot, _studio_shot_state(shot, base),
+                    previous_by_id.get(shot["id"]), review_token,
                     base, deck_dir)
                 review_script = deck_review_script(shot["id"], review_token)
 
@@ -1213,6 +1260,9 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         .media-status {{ margin: 14px 0 10px; padding-top: 12px; border-top: 1px solid #244664; }}
         audio {{ width: 100%; height: 34px; margin-top: 10px; }}
         video {{ display: block; width: 100%; margin-top: 16px; background: #020914; border: 1px solid #315b7c; }}
+        .clip-review h3 {{ margin: 18px 0 0; color: #84b8df; font-size: 0.78rem; text-transform: uppercase; }}
+        .raw-video-mute {{ display: inline-flex; align-items: center; gap: 8px; margin-top: 14px; color: #c9dded; font-size: 0.82rem; }}
+        .raw-video-mute input {{ width: 16px; height: 16px; margin: 0; accent-color: #57c4df; }}
         .layer-controls {{ display: grid; grid-template-columns: minmax(180px, 1fr) 120px 120px; gap: 12px; margin-top: 12px; }}
         .layer-controls label {{ color: #9bbbd1; font-size: 0.72rem; text-transform: uppercase; }}
         .unit {{ color: #58758d; text-transform: none; }}

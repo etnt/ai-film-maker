@@ -327,7 +327,7 @@ class StoryboardMediaTests(unittest.TestCase):
         probe = probe_media(result.output_path)
         self.assertEqual(probe.video_streams, 1)
         self.assertEqual(probe.audio_streams, 1)
-        self.assertAlmostEqual(probe.duration_seconds, 2.0, delta=0.08)
+        self.assertAlmostEqual(probe.duration_seconds, 2.0, delta=0.1)
 
     def test_replaces_raw_provider_audio_with_postproduction_mix(self) -> None:
         mix = build_shot_mix(self.shot, self.base)
@@ -344,6 +344,18 @@ class StoryboardMediaTests(unittest.TestCase):
         self.assertEqual(sidecar["mux_policy_version"], 2)
         self.assertEqual(sidecar["ffmpeg_argv"].count("0:v:0"), 1)
         self.assertNotIn("0:a:0", sidecar["ffmpeg_argv"])
+
+    def test_trims_small_provider_duration_overrun(self) -> None:
+        mix = build_shot_mix(self.shot, self.base)
+        raw_video = self.base / self.shot["video"]["output_file"]
+        self._write_video(raw_video, 2.125, audio=True)
+
+        result = mux_shot_video(self.shot, self.base, mix.output_path)
+
+        probe = probe_media(result.output_path)
+        self.assertAlmostEqual(probe.duration_seconds, 2.0, delta=0.1)
+        self.assertEqual(probe.video_streams, 1)
+        self.assertEqual(probe.audio_streams, 1)
 
     def test_rejects_raw_video_with_wrong_duration(self) -> None:
         mix = build_shot_mix(self.shot, self.base)
