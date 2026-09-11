@@ -48,6 +48,7 @@ import textwrap
 import time
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 from storyboard_audio import (
@@ -74,6 +75,27 @@ IMAGES_API_URL = "https://openrouter.ai/api/v1/images"
 DEFAULT_IMAGE_MODEL = "openai/gpt-image-2"
 DEFAULT_IMAGE_QUALITY = "medium"
 DEFAULT_VIDEO_MODEL = "minimax/hailuo-3"
+
+ASSET_TYPES = {
+    "character", "character_prop", "wardrobe", "location", "vehicle", "object",
+}
+ASSET_VISIBILITIES = {"featured", "visible", "partial", "occluded"}
+ASSET_FIELDS = {
+    "type", "name", "description", "owner", "attachment", "references",
+    "constraints", "motion_constraints",
+}
+BINDING_FIELDS = {"asset", "visibility", "shot_notes"}
+
+
+class VisualAssetError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class ResolvedAssetBindings:
+    references: list[dict]
+    still_block: str
+    motion_block: str
 
 
 def die(message: str, code: int = 1) -> None:
@@ -1404,6 +1426,222 @@ def load_image_data_url(path: Path) -> str:
     return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
 
 
+def _asset_path(value: object, base: Path, context: str) -> Path | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    path = (base / value).resolve()
+    try:
+        path.relative_to(base.resolve())
+    except ValueError:
+        raise VisualAssetError(f"{context}: path is outside storyboard base: {value}")
+    return path
+
+
+def _non_empty_string(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def validate_visual_assets(storyboard: dict, base: Path,
+                           selected: set[str] | None = None) -> None:
+    """Validate visual asset definitions and selected shot bindings locally."""
+    project = storyboard.get("project", {})
+    assets = project.get("assets", {})
+    reference_images = project.get("reference_images", {})
+    errors = []
+    if not isinstance(assets, dict):
+        raise VisualAssetError("project.assets must be an object")
+
+    selected_asset_ids = set(assets) if selected is None else set()
+    selected_shots = [
+        shot for shot in storyboard.get("shots", [])
+        if selected is None or shot.get("id") in selected
+    ]
+    for shot in selected_shots:
+        bindings = shot.get("start_image", {}).get("assets", [])
+        if not isinstance(bindings, list):
+            errors.append(f"{shot.get('id', '<unknown>')}: start_image.assets must be an array")
+            continue
+        seen = set()
+        for binding in bindings:
+            if not isinstance(binding, dict):
+                errors.append(f"{shot.get('id', '<unknown>')}: asset binding must be an object")
+                continue
+            unknown = sorted(set(binding) - BINDING_FIELDS)
+            if unknown:
+                errors.append(
+                    f"{shot.get('id', '<unknown>')}: unknown asset binding fields: "
+                    + ", ".join(unknown)
+                )
+            asset_id = binding.get("asset")
+            if not _non_empty_string(asset_id):
+                errors.append(f"{shot.get('id', '<unknown>')}: asset binding requires asset")
+                continue
+            if asset_id in seen:
+                errors.append(
+                    f"{shot.get('id', '<unknown>')}: duplicate asset binding '{asset_id}'"
+                )
+                continue
+            seen.add(asset_id)
+            selected_asset_ids.add(asset_id)
+            if asset_id not in assets:
+                errors.append(f"{shot.get('id', '<unknown>')}: unknown asset '{asset_id}'")
+            visibility = binding.get("visibility", "visible")
+            if visibility not in ASSET_VISIBILITIES:
+                errors.append(
+                    f"{shot.get('id', '<unknown>')}: unsupported visibility '{visibility}'"
+                )
+            if "shot_notes" in binding and not _non_empty_string(binding["shot_notes"]):
+                errors.append(f"{shot.get('id', '<unknown>')}: shot_notes must not be empty")
+
+    for asset_id in selected_asset_ids:
+        asset = assets.get(asset_id)
+        if asset is None:
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", asset_id):
+            errors.append(f"invalid asset ID '{asset_id}'")
+        if not isinstance(asset, dict):
+            errors.append(f"asset '{asset_id}' must be an object")
+            continue
+        unknown = sorted(set(asset) - ASSET_FIELDS)
+        if unknown:
+            errors.append(f"asset '{asset_id}' has unknown fields: {', '.join(unknown)}")
+        if asset.get("type") not in ASSET_TYPES:
+            errors.append(f"asset '{asset_id}' has unsupported type '{asset.get('type')}'")
+        for field in ("name", "description"):
+            if not _non_empty_string(asset.get(field)):
+                errors.append(f"asset '{asset_id}' requires non-empty {field}")
+        for field in ("references", "constraints", "motion_constraints"):
+            values = asset.get(field, [])
+            if not isinstance(values, list):
+                errors.append(f"asset '{asset_id}' {field} must be an array")
+                continue
+            if field != "references":
+                for value in values:
+                    if not _non_empty_string(value):
+                        errors.append(f"asset '{asset_id}' {field} entries must not be empty")
+            else:
+                for spec in values:
+                    if not isinstance(spec, dict) or not ({"ref", "image"} & set(spec)):
+                        errors.append(
+                            f"asset '{asset_id}' reference requires ref or image"
+                        )
+                        continue
+                    if "ref" in spec and spec["ref"] not in reference_images:
+                        errors.append(
+                            f"asset '{asset_id}' has unknown reference key '{spec['ref']}'"
+                        )
+                    if "image" in spec:
+                        try:
+                            _asset_path(spec["image"], base, f"asset '{asset_id}' reference")
+                        except VisualAssetError as exc:
+                            errors.append(str(exc))
+        attachment = asset.get("attachment")
+        if attachment is not None:
+            if not isinstance(attachment, dict) or not _non_empty_string(
+                    attachment.get("body_part")):
+                errors.append(
+                    f"asset '{asset_id}' attachment requires non-empty body_part"
+                )
+
+    if errors:
+        raise VisualAssetError("visual asset validation failed:\n- " + "\n- ".join(errors))
+
+
+def merge_input_references(references: list[dict]) -> list[dict]:
+    """Deduplicate resolved paths in first-use order and combine their roles."""
+    merged = []
+    by_path = {}
+    for reference in references:
+        path = reference["path"].resolve()
+        current = by_path.get(path)
+        if current is None:
+            current = {"path": path, "roles": []}
+            by_path[path] = current
+            merged.append(current)
+        role = reference.get("role")
+        if role and role not in current["roles"]:
+            current["roles"].append(role)
+    return merged
+
+
+def _resolved_reference_specs(specs: list, reference_images: dict,
+                              base: Path) -> list[dict]:
+    resolved = []
+    for spec in specs:
+        if "ref" in spec:
+            entry = reference_images.get(spec["ref"])
+            if entry is None:
+                raise VisualAssetError(f"unknown reference key: {spec['ref']}")
+            path = _asset_path(entry.get("output_file"), base, f"reference {spec['ref']}")
+        else:
+            path = _asset_path(spec.get("image"), base, "direct image reference")
+        if path is None:
+            raise VisualAssetError("reference requires a non-empty ref or image path")
+        resolved.append({"path": path, "role": spec.get("role")})
+    return resolved
+
+
+def _asset_continuity_block(bindings: list[dict], assets: dict,
+                            *, motion: bool) -> str:
+    sections = []
+    for binding in bindings:
+        asset_id = binding["asset"]
+        asset = assets[asset_id]
+        lines = [
+            f"- {asset_id}: {asset['name']} ({asset['type']})",
+            f"  description: {asset['description']}",
+        ]
+        owner = asset.get("owner")
+        if owner:
+            lines.append(f"  owner: {owner}")
+        attachment = asset.get("attachment")
+        if attachment:
+            placement = attachment.get("placement", "at")
+            persistence = "; persistent" if attachment.get("persistent") else ""
+            lines.append(
+                f"  attachment: {placement} {owner + chr(39) + 's ' if owner else ''}"
+                f"anatomical {attachment['body_part']}{persistence}"
+            )
+        lines.append(f"  visibility: {binding.get('visibility', 'visible')}")
+        if binding.get("shot_notes"):
+            lines.append(f"  shot notes: {binding['shot_notes']}")
+        constraints = list(asset.get("constraints", []))
+        if motion:
+            constraints.extend(asset.get("motion_constraints", []))
+        lines.extend(f"  constraint: {constraint}" for constraint in constraints)
+        sections.append("\n".join(lines))
+    if not sections:
+        return ""
+    return "\n\nASSET CONTINUITY (binding):\n" + "\n".join(sections)
+
+
+def resolve_asset_bindings(shot: dict, assets: dict, reference_images: dict,
+                           base: Path) -> ResolvedAssetBindings:
+    """Resolve legacy and asset references plus deterministic prompt blocks."""
+    image_cfg = shot.get("start_image", {})
+    bindings = image_cfg.get("assets", [])
+    legacy = _resolved_reference_specs(
+        image_cfg.get("references", []), reference_images, base
+    )
+    asset_references = []
+    for binding in bindings:
+        asset = assets[binding["asset"]]
+        asset_references.extend(_resolved_reference_specs(
+            asset.get("references", []), reference_images, base
+        ))
+    references = merge_input_references(legacy + asset_references)
+    roles = [role for reference in references for role in reference["roles"]]
+    role_block = ""
+    if roles:
+        role_block = ("\n\nREFERENCE IMAGE ROLES (binding):\n"
+                      + "\n".join(f"- {role}" for role in roles))
+    return ResolvedAssetBindings(
+        references=references,
+        still_block=role_block + _asset_continuity_block(bindings, assets, motion=False),
+        motion_block=_asset_continuity_block(bindings, assets, motion=True),
+    )
+
+
 def resolve_references(specs: list, reference_images: dict, base: Path,
                        append_roles: bool) -> tuple[list, str]:
     """Resolve a shot/anchor reference spec list into API input_references.
@@ -1516,7 +1754,8 @@ def generate_reference_anchors(storyboard: dict, api_key: str, base: Path,
 
 def generate_start_image(shot: dict, api_key: str, base: Path,
                          reference_images: dict, force: bool,
-                         image_model: str | None = None) -> Path:
+                         image_model: str | None = None,
+                         assets: dict | None = None) -> Path:
     """Generate the shot's start image, with identity-locking references.
 
     `image_model` (optional) overrides the shot's image 'model' from the JSON.
@@ -1528,9 +1767,23 @@ def generate_start_image(shot: dict, api_key: str, base: Path,
         return out_path
 
     prompt = (base / image_cfg["prompt_file"]).read_text(encoding="utf-8")
-    refs, role_block = resolve_references(
-        image_cfg.get("references", []), reference_images, base,
-        append_roles=True)
+    if assets is not None:
+        resolved = resolve_asset_bindings(shot, assets, reference_images, base)
+        missing = [reference["path"] for reference in resolved.references
+                   if not reference["path"].is_file()]
+        if missing:
+            die(f"reference image missing (generate it first): {missing[0]}")
+        refs = [
+            {"type": "image_url", "image_url": {
+                "url": load_image_data_url(reference["path"]),
+            }}
+            for reference in resolved.references
+        ]
+        role_block = resolved.still_block
+    else:
+        refs, role_block = resolve_references(
+            image_cfg.get("references", []), reference_images, base,
+            append_roles=True)
 
     model = image_model or image_cfg.get("model", DEFAULT_IMAGE_MODEL)
     payload = {
@@ -1571,10 +1824,20 @@ def effective_video_prompt(shot: dict, base: Path) -> str:
     return prompt + "\n\nPost-production speech constraints:\n" + "\n".join(constraints)
 
 
+def compose_video_prompt(shot: dict, base: Path, assets: dict | None = None) -> str:
+    """Append bound asset identity and motion constraints to the video prompt."""
+    prompt = effective_video_prompt(shot, base)
+    if not assets or not shot.get("start_image", {}).get("assets"):
+        return prompt
+    bindings = shot["start_image"]["assets"]
+    return prompt + _asset_continuity_block(bindings, assets, motion=True)
+
+
 def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
                 video_model: str | None = None, video_duration: int | None = None,
                 video_resolution: str | None = None,
-                video_aspect_ratio: str | None = None) -> bool:
+                video_aspect_ratio: str | None = None,
+                assets: dict | None = None) -> bool:
     """Invoke generate_video.py for one shot. Returns True on success.
 
     `video_model`, `video_duration`, `video_resolution` and
@@ -1601,8 +1864,9 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
         speech_delivery(line) != "on_screen"
         for line in shot.get("dialogue", [])
     )
-    if has_non_on_screen_speech:
-        command += ["--prompt", effective_video_prompt(shot, base)]
+    has_assets = bool(assets and shot.get("start_image", {}).get("assets"))
+    if has_non_on_screen_speech or has_assets:
+        command += ["--prompt", compose_video_prompt(shot, base, assets)]
     else:
         command += ["--prompt-file", str(base / video_cfg["prompt_file"])]
     if duration is not None:
@@ -1853,6 +2117,7 @@ def main(argv: list[str] | None = None) -> None:
 
     storyboard = load_storyboard(storyboard_path)
     reference_images = storyboard.get("project", {}).get("reference_images", {})
+    assets = storyboard.get("project", {}).get("assets", {})
     selected = set(args.shots.split(",")) if args.shots else None
     managed_shots = selected_managed_shots(storyboard, selected)
 
@@ -1980,6 +2245,11 @@ def main(argv: list[str] | None = None) -> None:
         )
         return
 
+    try:
+        validate_visual_assets(storyboard, base, selected)
+    except VisualAssetError as exc:
+        die(str(exc))
+
     mixes: dict[str, Path] = {}
     if managed_shots and not args.clips_only \
             and not args.refs_only and not args.images_only:
@@ -2033,13 +2303,31 @@ def main(argv: list[str] | None = None) -> None:
                 continue
         elif args.dry_run:
             n_refs = len(shot["start_image"].get("references", []))
-            log(f"[{shot['id']}] {shot['title']} (references: {n_refs})")
+            bindings = shot["start_image"].get("assets", [])
+            asset_refs = sum(
+                len(assets[binding["asset"]].get("references", []))
+                for binding in bindings
+            )
+            ready_asset_refs = 0
+            for binding in bindings:
+                for spec in assets[binding["asset"]].get("references", []):
+                    if "ref" in spec:
+                        path_value = reference_images[spec["ref"]].get("output_file")
+                    else:
+                        path_value = spec.get("image")
+                    path = _asset_path(path_value, base, "asset dry-run reference")
+                    if path is not None and path.is_file():
+                        ready_asset_refs += 1
+            log(f"[{shot['id']}] {shot['title']} (references: {n_refs}, "
+                f"assets: {len(bindings)}, asset references ready: "
+                f"{ready_asset_refs}/{asset_refs})")
             log(f"  image prompt: {base / shot['start_image']['prompt_file']}")
             log(f"  video prompt: {base / shot['video']['prompt_file']}")
         else:
             generate_start_image(shot, api_key, base, reference_images,
                                  force=args.force_images,
-                                 image_model=args.image_model)
+                                 image_model=args.image_model,
+                                 assets=assets)
         if not args.images_only:
             rendered = render_clip(shot, base,
                                ["--dry-run"] if args.dry_run else [],
@@ -2047,7 +2335,8 @@ def main(argv: list[str] | None = None) -> None:
                                video_model=args.video_model,
                                video_duration=args.video_duration,
                                video_resolution=args.video_resolution,
-                               video_aspect_ratio=args.video_aspect_ratio)
+                               video_aspect_ratio=args.video_aspect_ratio,
+                               assets=assets)
             if not rendered:
                 failed_shots.append(shot["id"])
                 if args.fail_fast:
