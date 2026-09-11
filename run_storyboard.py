@@ -54,6 +54,8 @@ from storyboard_audio import (
     StoryboardAudioError,
     generate_dialogue_audio,
     raven_profile_for_storyboard,
+    speech_delivery,
+    speech_speaker,
     validate_storyboard_audio,
 )
 from storyboard_media import build_shot_mix, mux_shot_video
@@ -338,14 +340,16 @@ def deck_audio_section(storyboard: dict, shot: dict, base: Path,
         output = (base / line["output_file"]).resolve()
         cached = output.is_file() and output.with_suffix(".json").is_file()
         audio_inputs_ready = audio_inputs_ready and cached
-        character = str(line.get("character", "Unknown"))
-        voice_id = voices.get(character, {}).get("voice_id", "unassigned")
+        speaker = speech_speaker(line) or "Unknown"
+        delivery = speech_delivery(line)
+        voice_id = voices.get(speaker, {}).get("voice_id", "unassigned")
         player = (f'<audio controls preload="metadata" '
                   f'src="{deck_asset_url(output, deck_dir)}"></audio>'
                   if output.is_file() else "")
         lines.append(
             '<li class="dialogue-line">'
-            f'<div class="line-meta"><strong>{html.escape(character)}</strong>'
+            f'<div class="line-meta"><strong>{html.escape(speaker)}</strong>'
+            f'<span>{html.escape(delivery.replace("_", " "))}</span>'
             f'<span>{html.escape(str(voice_id))}</span>'
             f'<span>{float(line.get("start_seconds", 0)):g} s</span></div>'
             f'<p>{html.escape(str(line.get("text", "")))}</p>'
@@ -1527,6 +1531,29 @@ def generate_start_image(shot: dict, api_key: str, base: Path,
     return out_path
 
 
+def effective_video_prompt(shot: dict, base: Path) -> str:
+    """Return the authored prompt plus deterministic speech-delivery constraints."""
+    video_cfg = shot["video"]
+    prompt = (base / video_cfg["prompt_file"]).read_text(encoding="utf-8").strip()
+    constraints = []
+    for line in shot.get("dialogue", []):
+        speaker = speech_speaker(line) or "Unknown speaker"
+        delivery = speech_delivery(line)
+        if delivery == "off_screen":
+            constraints.append(
+                f"- {speaker}: off-screen dialogue. Keep the speaker outside the frame; "
+                "no visible character mouths or lip-syncs these words."
+            )
+        elif delivery == "voice_over":
+            constraints.append(
+                f"- {speaker}: voice-over narration. Do not depict the speaker talking; "
+                "no visible character mouths or lip-syncs these words."
+            )
+    if not constraints:
+        return prompt
+    return prompt + "\n\nPost-production speech constraints:\n" + "\n".join(constraints)
+
+
 def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
                 video_model: str | None = None, video_duration: int | None = None,
                 video_resolution: str | None = None,
@@ -1550,10 +1577,17 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
     command = [
         sys.executable, str(base / "generate_video.py"),
         "-i", str(base / video_cfg["start_image"]),
-        "-f", str(base / video_cfg["prompt_file"]),
         "-o", str(base / video_cfg["output_file"]),
         "-m", video_model or video_cfg.get("model", DEFAULT_VIDEO_MODEL),
     ]
+    has_non_on_screen_speech = any(
+        speech_delivery(line) != "on_screen"
+        for line in shot.get("dialogue", [])
+    )
+    if has_non_on_screen_speech:
+        command += ["--prompt", effective_video_prompt(shot, base)]
+    else:
+        command += ["--prompt-file", str(base / video_cfg["prompt_file"])]
     if duration is not None:
         command += ["--duration", str(duration)]
     if resolution is not None:

@@ -22,6 +22,8 @@ from storyboard_audio import (
     canonical_synthesis_fingerprint,
     inspect_wav,
     sha256_file,
+    speech_delivery,
+    speech_speaker,
 )
 
 
@@ -214,6 +216,8 @@ def _dialogue_inputs(
             )
         entries.append({
             "id": line.get("id"),
+            "speaker": speech_speaker(line),
+            "delivery": speech_delivery(line),
             "path": path,
             "sha256": sha256_file(path),
             "start_seconds": start,

@@ -16,10 +16,11 @@ from typing import Any, Mapping, Protocol, Sequence
 from voice_providers import VoiceRequest, VoiceResult
 
 
-SIDECAR_SCHEMA_VERSION = 1
+SIDECAR_SCHEMA_VERSION = 2
 TEXT_POLICY_VERSION = 2
 AUDIO_POLICY_VERSION = 2
 SUPPORTED_AUDIO_MODES = frozenset({"native", "postproduction", "conditioned"})
+SUPPORTED_SPEECH_DELIVERIES = frozenset({"on_screen", "off_screen", "voice_over"})
 RAVEN_SETTINGS = frozenset(
     {"precision", "temperature", "lsd_steps", "threads", "soften_commas"}
 )
@@ -114,6 +115,23 @@ class DialogueGenerationResult:
 class SynthesisProvider(Protocol):
     def synthesize(self, request: VoiceRequest) -> VoiceResult:
         ...
+
+
+def speech_speaker(line: Mapping[str, Any]) -> str | None:
+    """Return the normalized project voice key for a speech segment."""
+    speaker = line.get("speaker")
+    character = line.get("character")
+    if isinstance(speaker, str) and "character" not in line:
+        return speaker
+    if isinstance(character, str) and "speaker" not in line:
+        return character
+    return None
+
+
+def speech_delivery(line: Mapping[str, Any]) -> str:
+    """Return explicit delivery or the legacy on-screen default."""
+    delivery = line.get("delivery", "on_screen")
+    return delivery if isinstance(delivery, str) else ""
 
 
 def normalize_tts_text(text: str) -> str:
@@ -802,16 +820,32 @@ def validate_storyboard_audio(
             else:
                 dialogue_ids.add(line_id)
 
-            character = line.get("character")
-            if not isinstance(character, str) or character not in voices:
+            speaker = speech_speaker(line)
+            if speaker is None:
+                _issue(
+                    issues,
+                    AudioErrorCode.INVALID_SCHEMA,
+                    f"{line_location}.speaker",
+                    "must contain exactly one of speaker or character",
+                )
+            elif speaker not in voices:
                 _issue(
                     issues,
                     AudioErrorCode.UNKNOWN_VOICE,
-                    f"{line_location}.character",
-                    f"unknown voice key: {character!r}",
+                    f"{line_location}.speaker",
+                    f"unknown voice key: {speaker!r}",
                 )
             else:
-                referenced_voices.add(character)
+                referenced_voices.add(speaker)
+
+            delivery = speech_delivery(line)
+            if delivery not in SUPPORTED_SPEECH_DELIVERIES:
+                _issue(
+                    issues,
+                    AudioErrorCode.INVALID_SCHEMA,
+                    f"{line_location}.delivery",
+                    "must be on_screen, off_screen, or voice_over",
+                )
 
             text = line.get("text")
             if not isinstance(text, str) or not text.strip():
@@ -821,7 +855,7 @@ def validate_storyboard_audio(
                     f"{line_location}.text",
                     "must be non-empty text",
                 )
-            elif text not in prompt_text:
+            elif delivery == "on_screen" and text not in prompt_text:
                 _issue(
                     issues,
                     AudioErrorCode.DIALOGUE_PROMPT_MISMATCH,
@@ -956,7 +990,7 @@ def raven_profile_for_storyboard(
     voices = project.get("voices", {}) if isinstance(project, dict) else {}
     shots = storyboard.get("shots", [])
     voice_keys = {
-        line.get("character")
+        speech_speaker(line)
         for shot in shots
         if isinstance(shot, dict) and (not selected or shot.get("id") in selected)
         for line in shot.get("dialogue", [])
@@ -1009,6 +1043,8 @@ def synthesis_fingerprint_inputs(
     return {
         "sidecar_schema": SIDECAR_SCHEMA_VERSION,
         "dialogue_text": dialogue["text"],
+        "speaker": speech_speaker(dialogue),
+        "delivery": speech_delivery(dialogue),
         "voice_id": voice["voice_id"],
         "reference_audio_sha256": reference_audio_sha256,
         "engine_revision": runtime["engine_revision"],
@@ -1046,7 +1082,9 @@ def generate_dialogue_audio(
         if selected and shot["id"] not in selected:
             continue
         for line in shot.get("dialogue", []):
-            voice = voices[line["character"]]
+            speaker = speech_speaker(line)
+            assert speaker is not None
+            voice = voices[speaker]
             reference = (base / voice["reference_audio"]).resolve()
             reference_hash = sha256_file(reference)
             inputs = synthesis_fingerprint_inputs(
@@ -1138,7 +1176,8 @@ def generate_dialogue_audio(
             metadata = {
                 "schema_version": SIDECAR_SCHEMA_VERSION,
                 "dialogue_id": line["id"],
-                "character": line["character"],
+                "speaker": speaker,
+                "delivery": speech_delivery(line),
                 "text_sha256": hashlib.sha256(line["text"].encode("utf-8")).hexdigest(),
                 "provider": "pocket_tts_raven",
                 "voice_id": voice["voice_id"],

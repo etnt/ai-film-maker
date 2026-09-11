@@ -31,6 +31,8 @@ class StoryboardReviewTests(unittest.TestCase):
                 "id": "shot-01",
                 "dialogue": [{
                     "id": "line-01",
+                    "speaker": "narrator",
+                    "delivery": "voice_over",
                     "start_seconds": 0.25,
                     "output_file": "Project/audio/dialogue/line.wav",
                 }],
@@ -104,6 +106,8 @@ class StoryboardReviewTests(unittest.TestCase):
 
         shot = updated["shots"][0]
         self.assertEqual(shot["dialogue"][0]["end_seconds"], 1.4)
+        self.assertEqual(shot["dialogue"][0]["speaker"], "narrator")
+        self.assertEqual(shot["dialogue"][0]["delivery"], "voice_over")
         self.assertEqual(shot["dialogue"][0]["position"], 50.0)
         self.assertEqual(shot["dialogue"][0]["reverb_amount"], 35.0)
         self.assertEqual(shot["audio"]["ambience_gain_db"], -20.0)
@@ -123,6 +127,10 @@ class StoryboardReviewTests(unittest.TestCase):
         with self.assertRaises(ReviewRequestError):
             apply_review_patch(self.storyboard, "shot-01", {
                 "sfx": [{"id": "unknown", "gain_db": -4.0}]
+            })
+        with self.assertRaises(ReviewRequestError):
+            apply_review_patch(self.storyboard, "shot-01", {
+                "dialogue": [{"id": "line-01", "delivery": "on_screen"}]
             })
 
     def test_preserves_blank_end_when_moving_sfx(self) -> None:

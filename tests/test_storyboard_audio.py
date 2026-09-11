@@ -8,6 +8,7 @@ from pathlib import Path
 
 from storyboard_audio import (
     AUDIO_POLICY_VERSION,
+    SIDECAR_SCHEMA_VERSION,
     TEXT_POLICY_VERSION,
     AudioErrorCode,
     StoryboardAudioError,
@@ -102,6 +103,30 @@ class StoryboardAudioTests(unittest.TestCase):
         self.assertEqual(result.dialogue_count, 1)
         self.assertEqual(result.voice_keys, ("narrator",))
         self.assertEqual(result.shot_ids, ("shot-01",))
+
+    def test_voice_over_uses_speaker_without_visual_prompt_text(self) -> None:
+        line = self.storyboard["shots"][0]["dialogue"][0]
+        line["speaker"] = line.pop("character")
+        line["delivery"] = "voice_over"
+        (self.base / "prompts" / "shot-01.txt").write_text(
+            "A silent figure watches the signal display.\n", encoding="utf-8"
+        )
+
+        result = validate_storyboard_audio(self.storyboard, self.base)
+
+        self.assertEqual(result.voice_keys, ("narrator",))
+
+    def test_rejects_ambiguous_speaker_and_invalid_delivery(self) -> None:
+        line = self.storyboard["shots"][0]["dialogue"][0]
+        line["speaker"] = "narrator"
+        line["delivery"] = "internal"
+
+        with self.assertRaises(StoryboardAudioError) as raised:
+            validate_storyboard_audio(self.storyboard, self.base)
+
+        messages = "\n".join(str(issue) for issue in raised.exception.issues)
+        self.assertIn("exactly one of speaker or character", messages)
+        self.assertIn("on_screen, off_screen, or voice_over", messages)
 
     def test_ignores_unmanaged_shot_without_dialogue_or_audio(self) -> None:
         self.storyboard["shots"].append(
@@ -292,7 +317,7 @@ class StoryboardAudioTests(unittest.TestCase):
         sidecar_path = self.base / "line.json"
         write_pcm16_wav(audio_path)
         sidecar_path.write_text(
-            json.dumps({"schema_version": 1, "synthesis_fingerprint": "expected"}),
+            json.dumps({"schema_version": SIDECAR_SCHEMA_VERSION, "synthesis_fingerprint": "expected"}),
             encoding="utf-8",
         )
 
@@ -327,16 +352,50 @@ class StoryboardAudioTests(unittest.TestCase):
         second = generate_dialogue_audio(
             self.storyboard, self.base, provider, runtime=runtime
         )
+        self.storyboard["shots"][0]["dialogue"][0]["delivery"] = "voice_over"
+        third = generate_dialogue_audio(
+            self.storyboard, self.base, provider, runtime=runtime
+        )
 
         self.assertEqual((first.generated, first.reused), (1, 0))
         self.assertEqual((second.generated, second.reused), (0, 1))
-        self.assertEqual(len(provider.requests), 1)
+        self.assertEqual((third.generated, third.reused), (1, 0))
+        self.assertEqual(len(provider.requests), 2)
         sidecar = json.loads(
             (self.base / "audio" / "dialogue" / "shot-01-line-01.json").read_text()
         )
         self.assertEqual(sidecar["dialogue_id"], "shot-01-line-01")
-        self.assertEqual(sidecar["character"], "narrator")
+        self.assertEqual(sidecar["speaker"], "narrator")
+        self.assertEqual(sidecar["delivery"], "voice_over")
         self.assertEqual(sidecar["output"]["sample_format"], "pcm_s16le")
+
+    def test_generates_voice_over_with_registered_speaker(self) -> None:
+        class FakeProvider:
+            def synthesize(self, request):
+                write_pcm16_wav(request.output_path)
+                return VoiceResult(request.output_path, {})
+
+        line = self.storyboard["shots"][0]["dialogue"][0]
+        line["speaker"] = line.pop("character")
+        line["delivery"] = "voice_over"
+        (self.base / "prompts" / "shot-01.txt").write_text(
+            "A silent figure watches the signal display.\n", encoding="utf-8"
+        )
+
+        result = generate_dialogue_audio(
+            self.storyboard,
+            self.base,
+            FakeProvider(),
+            runtime={
+                "engine_revision": "revision-one",
+                "onnx_runtime_version": "1.23.2",
+                "model_manifest_sha256": "a" * 64,
+            },
+        )
+
+        sidecar = json.loads(result.output_paths[0].with_suffix(".json").read_text())
+        self.assertEqual(sidecar["speaker"], "narrator")
+        self.assertEqual(sidecar["delivery"], "voice_over")
 
     def test_normalizes_visual_quotes_and_splits_at_clauses(self) -> None:
         text = '\u201cDon\u2019t stop," she said; the signal is still clean.'
@@ -446,7 +505,7 @@ class StoryboardAudioTests(unittest.TestCase):
         sidecar = output.with_suffix(".json")
         write_pcm16_wav(output)
         sidecar.write_text(
-            json.dumps({"schema_version": 1, "synthesis_fingerprint": "old"}),
+            json.dumps({"schema_version": SIDECAR_SCHEMA_VERSION, "synthesis_fingerprint": "old"}),
             encoding="utf-8",
         )
         runtime = {

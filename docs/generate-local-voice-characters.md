@@ -2,12 +2,17 @@
 
 ## Status
 
-Proposed workflow and implementation plan. The repository already supports
-consent-based Pocket TTS Raven reference voices in `project.voices`. Kokoro
-preset selection and blending are candidate additions; they are not currently
-accepted by the storyboard validator or voice-provider registry. Voice-over is
-designed as provider-neutral speech delivery and does not require local voice
-production.
+Partially implemented. Provider-neutral speech delivery is implemented for the
+existing managed voice path: storyboard lines accept `on_screen`, `off_screen`,
+and `voice_over`; new lines may use `speaker`; legacy `character` lines remain
+compatible; non-on-screen speech receives deterministic no-lip-sync prompt
+instructions; and speaker/delivery metadata flows through synthesis sidecars,
+mix fingerprints, and review labels.
+
+Production-source selection, supplied recordings, formal audition and approval
+records, and Kokoro preset selection and blending remain proposed. Kokoro is not
+currently accepted by the storyboard validator or voice-provider registry.
+Voice-over remains independent of local versus remote voice production.
 
 This plan complements
 [Character Voice Consistency Implementation Plan](character-voice-consistency-plan.md)
@@ -50,12 +55,11 @@ The current pipeline already has most of the mechanics needed for voice-over:
 - `audio.mode: postproduction` disables native video audio and makes the local
     mix authoritative.
 
-The missing piece is delivery semantics. Today every line uses a `character`
-field and its text must appear verbatim in the video prompt. That is appropriate
-for visible dialogue that needs lip movement, but harmful for narration or
-internal monologue: putting voice-over text in a visual-model prompt can cause an
-unrelated visible person to speak or encourage the model to invent an on-screen
-narrator.
+Delivery semantics are now implemented. Previously every line used a
+`character` field and its text had to appear verbatim in the video prompt. That
+remains the compatibility behavior for visible dialogue that needs lip movement,
+while narration and internal monologue can use `speaker` plus a non-on-screen
+delivery without placing their spoken text in the visual-model prompt.
 
 Keep the existing storage and mixing path, but generalize a dialogue line into a
 timed **speech segment**. Add `speaker`, `delivery`, and production-source
@@ -191,9 +195,9 @@ Do not infer delivery from whether a speaker key also exists in
 another. Delivery belongs to each speech segment.
 
 An eventual schema revision may rename `dialogue` to `speech`, but that rename
-provides no production value for the first release. Internally, normalize both
-`speaker` and `character` into a `SpeechSegment` representation so future storage
-migration does not spread compatibility branches through the pipeline.
+provides no production value for the first release. The implementation
+normalizes `speaker` and `character` through shared helpers so compatibility
+branches do not spread through the pipeline.
 
 ## Production Source Contract
 
@@ -246,21 +250,20 @@ Prompt validation and composition depend on `delivery`:
 | `off_screen` | Not required | State that the voice source is outside the frame and visible characters must not lip-sync to it. |
 | `voice_over` | Not required | State that narration is added in postproduction and no visible character speaks it. |
 
-For non-on-screen delivery, regardless of how audio is produced, the runner
-appends a deterministic block to the video prompt rather than copying the
-narration text:
+For non-on-screen delivery, the runner appends a deterministic block to the
+video prompt rather than copying the narration text:
 
 ```text
-POSTPRODUCTION SPEECH (binding):
-- NARRATOR is voice-over added after rendering. No visible person speaks or
-    lip-syncs to this narration.
+Post-production speech constraints:
+- narrator: voice-over narration. Do not depict the speaker talking; no visible
+    character mouths or lip-syncs these words.
 ```
 
 For an off-screen speaker, use:
 
 ```text
-- CONTROL_ROOM_OPERATOR speaks from outside the frame. Keep the source unseen;
-    no visible person lip-syncs to this line.
+- control_room_operator: off-screen dialogue. Keep the speaker outside the
+    frame; no visible character mouths or lip-syncs these words.
 ```
 
 The actual spoken text remains authoritative in `storyboard.json` and the
@@ -301,11 +304,11 @@ sentence across a cut, use two shot-local segments with a shared optional
 `continuity_group` and explicit text split; do not duplicate one WAV across shot
 timelines or truncate it during muxing.
 
-`delivery` does not affect speech synthesis by itself, so it should not
-invalidate a reusable dialogue WAV. It does affect prompt composition, review
-labels, and potentially mix routing, so include it in shot-level prompt and mix
-fingerprints. If a future provider uses delivery or performance direction during
-synthesis, those effective inputs must also enter the synthesis fingerprint.
+`delivery` does not change the synthesized waveform by itself. It is included in
+the synthesis fingerprint so regenerated sidecars cannot retain stale delivery
+metadata, and it is included in mix fingerprints because it affects review and
+downstream prompt behavior. A future provider that uses delivery or performance
+direction during synthesis can extend those effective fingerprint inputs.
 
 `production.mode` does affect artifact resolution. Managed fingerprints include
 the provider, model, voice, settings, and text as they do today. Supplied
@@ -358,8 +361,9 @@ starting TTS or making API calls.
 
 - Existing `dialogue[].character` entries behave exactly as `on_screen` speech.
 - Existing entries without `production` behave as `managed` speech.
-- Existing sidecars remain reusable when normalized speaker, voice, text, and
-    synthesis inputs are unchanged.
+- Existing version-1 sidecars are regenerated under sidecar schema version 2.
+    Version-2 sidecars remain reusable when normalized speaker, delivery, voice,
+    text, and synthesis inputs are unchanged.
 - Existing `--validate-dialogue`, `--voices-only`, and `--audio-only` flags keep
     their names for at least one compatibility release.
 - New user-facing text may say "speech" while accepting the established CLI
@@ -371,10 +375,10 @@ starting TTS or making API calls.
 
 Keep normalization and policy out of provider adapters:
 
-- `storyboard_audio.py` defines `SpeechSegment`, normalizes `speaker` and
-    `character`, validates delivery, production source, and timing, selects voice
-    definitions, and emits synthesis and mix metadata. Managed segments are sent
-    to a provider; supplied segments are inspected and reused.
+- `storyboard_audio.py` normalizes `speaker` and `character`, validates delivery
+    and timing, selects voice definitions, and emits synthesis metadata. Managed
+    segments are sent through the existing provider path. Production-source and
+    supplied-segment handling remain pending.
 - `storyboard_media.py` continues placing WAV inputs on the timeline; it adds
     normalized speaker and delivery values to the stable mix fingerprint.
 - `run_storyboard.py` composes the effective video prompt in memory. When a shot
@@ -387,10 +391,9 @@ Keep normalization and policy out of provider adapters:
 - `storyboard_review.py` updates timing exactly as it does today and preserves
     immutable speaker and delivery fields while applying constrained edits.
 
-Do not write generated prompt files beside the authored prompts. Record the
-SHA-256 of the effective composed prompt in the video sidecar so changing a
-delivery type or generated no-lip-sync instruction invalidates clip reuse and is
-auditable after rendering.
+The implementation does not write generated prompt files beside the authored
+prompts. Recording the SHA-256 of the effective composed prompt in a dedicated
+video sidecar remains pending.
 
 ## Goals
 
@@ -721,24 +724,35 @@ python3 run_storyboard.py --audio-only
 
 ## Implementation Phases
 
-### Phase 1: Add Speech Delivery and Production Semantics
+### Phase 1A: Add Speech Delivery Semantics - Implemented
 
-1. Introduce an internal normalized `SpeechSegment` representation.
-2. Accept exactly one of `speaker` or legacy `character` and validate
-    `delivery`.
-3. Support `managed` and `supplied` production without coupling either mode to
-    delivery.
-4. Require verbatim visual-prompt text only for `on_screen` segments.
-5. Append deterministic no-lip-sync instructions for `off_screen` and
+1. [x] Normalize preferred `speaker` and legacy `character` through shared
+    helpers.
+2. [x] Accept exactly one of `speaker` or `character` and validate `delivery`.
+3. [x] Require verbatim visual-prompt text only for `on_screen` segments.
+4. [x] Append deterministic no-lip-sync instructions for `off_screen` and
     `voice_over` segments.
-6. Carry speaker, delivery, and production mode through sidecars, dry runs, mix
+5. [x] Carry speaker and delivery through synthesis sidecars, synthesis and mix
     fingerprints, and review-deck labels.
-7. Keep root and storyboard-film template implementations byte-identical.
+6. [x] Preserve speaker and delivery as immutable fields during constrained
+    review edits.
+7. [x] Keep root and storyboard-film template implementations byte-identical.
 
-Exit criterion: one character uses the same registered voice for visible speech
-and internal voice-over across multiple shots; managed and supplied voice-over
-both reach the final mix, and no visible subject is prompted to lip-sync to the
-internal monologue.
+Implemented exit criterion: one registered voice can serve both visible speech
+and internal voice-over; only visible speech must appear in the authored visual
+prompt; non-on-screen delivery adds no-lip-sync constraints; and all delivery
+types use the existing generation, mix, and mux path.
+
+### Phase 1B: Add Production Source Semantics - Pending
+
+1. [ ] Add an explicit `production.mode` contract without coupling production
+    to delivery.
+2. [ ] Support approved supplied WAV files without invoking TTS.
+3. [ ] Validate supplied-audio provenance, text, paths, format, and hashes.
+4. [ ] Carry production mode through sidecars, dry runs, and review surfaces.
+
+Exit criterion: managed local or remote synthesis and approved supplied audio
+can all produce any delivery type without changing speaker identity.
 
 ### Phase 2: Formalize Voice Creation Records
 
@@ -828,16 +842,13 @@ A voice-creation workflow is production-ready when:
 - no model weights, personal recordings, caches, or rejected auditions are
     committed unintentionally.
 
-## Recommended First Milestone
+## Recommended Next Milestone
 
-Use one existing Raven-backed fictional character in a short proof containing
-an on-screen line and an internal voice-over line. Both segments must resolve the
-same `project.voices` entry, while only the on-screen line enters the visual
-prompt as speech. Then repeat the voice-over segment with an approved supplied
-WAV to validate that delivery is independent of production. This proves the new
-model without adding another runtime. Add Kokoro preset support next, then
-blending only after preset synthesis is stable and its licensing and packaging
-review is complete.
+Implement Phase 1B with an approved supplied WAV and verify that it can replace
+a managed voice-over render without changing speaker identity or delivery. This
+will prove that production source is independent of delivery without adding
+another runtime. Add Kokoro preset support next, then blending only after preset
+synthesis is stable and its licensing and packaging review is complete.
 
 ## References
 

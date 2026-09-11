@@ -95,6 +95,8 @@ class StoryboardMediaTests(unittest.TestCase):
         self.assertEqual(probe.audio_streams, 1)
         sidecar = json.loads(first.sidecar_path.read_text(encoding="utf-8"))
         self.assertEqual(sidecar["dialogue"][1]["start_seconds"], 1.0)
+        self.assertEqual(sidecar["dialogue"][1]["speaker"], "speaker")
+        self.assertEqual(sidecar["dialogue"][1]["delivery"], "on_screen")
         self.assertIn("-filter_complex", sidecar["ffmpeg_argv"])
         filter_graph = sidecar["ffmpeg_argv"][
             sidecar["ffmpeg_argv"].index("-filter_complex") + 1

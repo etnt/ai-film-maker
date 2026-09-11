@@ -289,6 +289,7 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertNotIn("Budget desk", studio)
         self.assertIn("Dialogue &amp; audio", page)
         self.assertIn("speaker-v1", page)
+        self.assertIn("on screen", page)
         self.assertIn("0.25 s", page)
         self.assertIn("Dialogue cached", page)
         self.assertIn("Mix ready", page)
@@ -340,6 +341,37 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         article_start = review_page.index("<article>")
         self.assertLess(media_start, audio_start)
         self.assertLess(media_end, article_start)
+
+    def test_voice_over_prompt_prevents_visible_lip_sync(self) -> None:
+        shot = self.storyboard["shots"][0]
+        line = shot["dialogue"][0]
+        line["speaker"] = line.pop("character")
+        line["delivery"] = "voice_over"
+        (self.project / "prompts" / "shot.txt").write_text(
+            "A technician studies a dark console.\n", encoding="utf-8"
+        )
+
+        prompt = run_storyboard.effective_video_prompt(shot, self.base)
+
+        self.assertIn("A technician studies a dark console.", prompt)
+        self.assertIn("speaker: voice-over narration", prompt)
+        self.assertIn("no visible character mouths or lip-syncs", prompt)
+        self.assertNotIn("Ready.", prompt)
+
+    def test_render_clip_passes_effective_voice_over_prompt_inline(self) -> None:
+        shot = self.storyboard["shots"][0]
+        line = shot["dialogue"][0]
+        line["speaker"] = line.pop("character")
+        line["delivery"] = "voice_over"
+        shot["video"]["start_image"] = "Project/images/shot-01.png"
+
+        with mock.patch.object(run_storyboard.subprocess, "run") as run:
+            run_storyboard.render_clip(shot, self.base, [], False)
+
+        command = run.call_args.args[0]
+        self.assertIn("--prompt", command)
+        self.assertNotIn("--prompt-file", command)
+        self.assertIn("voice-over narration", command[command.index("--prompt") + 1])
 
     def test_deck_shows_muted_raw_video_alongside_final(self) -> None:
         image = self.project / "images" / "shot-01.png"
