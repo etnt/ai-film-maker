@@ -1484,6 +1484,36 @@ def post_image(payload: dict, api_key: str, out_path: Path, label: str,
     die(f"{label}: failed after {attempts} attempts: {last_error}")
 
 
+def _bootstrap_anchor_inputs(storyboard: dict, api_key: str, base: Path,
+                             image_model: str | None = None) -> None:
+    """Generate missing anchor input images that are shot start images.
+
+    Reference anchors commonly use a bootstrap shot's start frame (e.g.
+    shot-01.png) as their identity input. That frame must exist before the
+    anchors can be generated, otherwise --refs-only/--images-only would die
+    in resolve_references with a chicken-and-egg error. Bootstrap shots are
+    safe to generate first because their start_image has no 'references'.
+    """
+    refs_cfg = storyboard.get("project", {}).get("reference_images", {})
+    shots_by_image = {shot["start_image"]["output_file"]: shot
+                      for shot in storyboard.get("shots", [])}
+    missing: set[str] = set()
+    for entry in refs_cfg.values():
+        for spec in entry.get("input_images", []):
+            if "image" in spec and not (base / spec["image"]).exists():
+                missing.add(spec["image"])
+    for image_rel in sorted(missing):
+        shot = shots_by_image.get(image_rel)
+        if shot is None or shot["start_image"].get("references"):
+            # Not a bootstrap shot (or it would recurse): let
+            # resolve_references report the missing file loudly.
+            continue
+        log(f"[refs:bootstrap] anchor input {image_rel} missing; "
+            f"generating {shot['id']} start image first")
+        generate_start_image(shot, api_key, base, refs_cfg,
+                             force=False, image_model=image_model)
+
+
 def generate_reference_anchors(storyboard: dict, api_key: str, base: Path,
                                force: bool,
                                image_model: str | None = None) -> None:
@@ -1492,6 +1522,8 @@ def generate_reference_anchors(storyboard: dict, api_key: str, base: Path,
     `image_model` (optional) overrides each entry's 'model' from the JSON.
     """
     refs_cfg = storyboard.get("project", {}).get("reference_images", {})
+    _bootstrap_anchor_inputs(storyboard, api_key, base,
+                             image_model=image_model)
     for key, entry in refs_cfg.items():
         out_path = base / entry["output_file"]
         if out_path.exists() and not force:
