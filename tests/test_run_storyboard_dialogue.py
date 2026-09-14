@@ -86,6 +86,33 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn("1 dialogue line", output.getvalue())
         self.assertIn("1 voice", output.getvalue())
 
+    def test_review_deck_requires_openrouter_key_before_startup(self) -> None:
+        error = io.StringIO()
+        with mock.patch.dict("os.environ", {}, clear=True), \
+                mock.patch.object(run_storyboard, "serve_review_deck") as serve, \
+                contextlib.redirect_stderr(error), \
+                self.assertRaises(SystemExit) as raised:
+            run_storyboard.main([
+                "--storyboard", str(self.storyboard_path),
+                "--base-dir", str(self.base),
+                "--review-deck", "--no-open-browser",
+            ])
+
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("No API key found", error.getvalue())
+        serve.assert_not_called()
+
+    def test_create_deck_remains_available_without_openrouter_key(self) -> None:
+        with mock.patch.dict("os.environ", {}, clear=True), \
+                mock.patch.object(run_storyboard, "create_deck") as create:
+            run_storyboard.main([
+                "--storyboard", str(self.storyboard_path),
+                "--base-dir", str(self.base),
+                "--create-deck",
+            ])
+
+        create.assert_called_once()
+
     def test_validate_audio_is_preferred_offline_alias(self) -> None:
         output = io.StringIO()
         with mock.patch.dict("os.environ", {}, clear=True), contextlib.redirect_stdout(output):
@@ -488,7 +515,7 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn("requires 4, 6, 8s", page)
         self.assertNotIn("bytedance/seedance-2.0", page)
 
-    def test_review_shot_can_use_previous_shot_final_frame(self) -> None:
+    def test_reference_explorer_is_on_separate_library_page(self) -> None:
         current = self.storyboard["shots"][0]
         current["id"] = "shot-02"
         current["title"] = "Second shot"
@@ -504,20 +531,63 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         previous_clip = self.project / "clips" / "raw" / "shot-01.mp4"
         previous_clip.parent.mkdir(parents=True)
         previous_clip.write_bytes(b"video")
+        canonical = self.project / "images" / "ref-suite.png"
+        canonical.parent.mkdir(parents=True)
+        canonical.write_bytes(b"image")
+        self.storyboard["project"]["reference_images"] = {
+            "suite": {
+                "output_file": "Project/images/ref-suite.png",
+                "aspect_ratio": "16:9",
+            }
+        }
+        current["start_image"]["references"] = [{"ref": "suite"}]
+        version = self.project / "images" / "versions" / "references" / \
+            "suite" / "frame-20260914T120000Z-123456789abc.png"
+        version.parent.mkdir(parents=True)
+        version.write_bytes(b"version")
+        motion = self.project / "images" / "candidates" / "references" / \
+            "suite" / "motion" / "motion-20260914T120000Z.mp4"
+        motion.parent.mkdir(parents=True)
+        motion.write_bytes(b"motion")
 
         deck = self.project / "deck"
         run_storyboard.create_deck(
             self.storyboard, self.base.resolve(), deck, None,
             review_token="test-token",
         )
-        page = (deck / "shot-02.html").read_text(encoding="utf-8")
+        studio_page = (deck / "index.html").read_text(encoding="utf-8")
+        reference_page = (deck / "references.html").read_text(encoding="utf-8")
+        shot_page = (deck / "shot-02.html").read_text(encoding="utf-8")
 
-        self.assertIn('data-action="use-previous-final-frame"', page)
-        self.assertIn("Use previous final frame", page)
-        self.assertIn(
-            "Replace this shot&#x27;s start image with the last frame of shot-01?",
-            page,
-        )
+        self.assertIn("Reference library", studio_page)
+        self.assertIn("1/1", studio_page)
+        self.assertIn("1</strong> motion clips", studio_page)
+        self.assertNotIn('data-action="generate-reference-motion"', studio_page)
+        self.assertNotIn('class="reference-source-preview"', studio_page)
+        self.assertIn('href="references.html"', studio_page)
+        self.assertIn("Reference gallery", reference_page)
+        self.assertIn('data-action="generate-reference-motion"', reference_page)
+        self.assertIn('data-action="save-reference-frame"', reference_page)
+        self.assertIn("trucks substantially farther to the right", reference_page)
+        self.assertIn("frame-20260914T120000Z-123456789abc", reference_page)
+        self.assertIn("motion-20260914T120000Z.mp4", reference_page)
+        self.assertIn('class="reference-source-preview"', reference_page)
+        self.assertIn('data-preview-url="../images/versions/references/suite/', reference_page)
+        self.assertIn("preview.src = option.dataset.previewUrl", reference_page)
+        self.assertIn("Create reference image", reference_page)
+        self.assertIn('name="reference_prompt"', reference_page)
+        self.assertIn("create-reference-image", reference_page)
+        self.assertIn("remove-reference-image", reference_page)
+        self.assertIn('data-reference-id="suite" disabled', reference_page)
+        self.assertIn("Existing media files will be retained", reference_page)
+        self.assertIn("Checking Studio action status", reference_page)
+        self.assertIn("fetchCurrentJob()", reference_page)
+        self.assertIn("monitorStudioJobs();", reference_page)
+        self.assertIn("elapsed_seconds", reference_page)
+        self.assertNotIn("if (job.status === 'running') monitorRunningJob()", reference_page)
+        self.assertIn("position:sticky", reference_page)
+        self.assertNotIn("continuity-frame", shot_page)
+        self.assertNotIn("Use selected frame", shot_page)
 
     def test_review_shot_offers_supported_sound_candidates_only(self) -> None:
         self.storyboard["shots"][0]["title"] = "First shot"

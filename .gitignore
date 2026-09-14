@@ -5,4 +5,10 @@ __pycache__/
 /experiments/stable-audio-open-small-phase0/.venv/
 /experiments/stable-audio-open-small-phase0/workspace/
 **/audio/candidates/
+experiments/*
+!experiments/suite-camera-reprojection/
 experiments/
+.DS_Store
+.vscode/
+Deathworld/
+env.sh

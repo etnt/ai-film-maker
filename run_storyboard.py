@@ -52,6 +52,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from reference_library import REFERENCE_ASPECT_RATIOS, reference_usages
+from reference_motion import list_motion_candidates, list_reference_versions
 from storyboard_audio import (
     StoryboardAudioError,
     generate_dialogue_audio,
@@ -78,6 +80,17 @@ from visual_asset_manager import (
 )
 
 IMAGES_API_URL = "https://openrouter.ai/api/v1/images"
+
+REFERENCE_MOTION_PRESETS = (
+    ("dolly-right", "Dolly right", """Five-second, 2K, 16:9 image-to-video.
+The physical camera trucks substantially farther to the right across the scene over the full five seconds while smoothly yawing left to keep the main subject composed. Decisive continuous movement with strong natural 3D parallax between foreground, middle-ground, and background. Constant camera height and focal length. No orbit, zoom, people, object motion, or furniture redesign. Exact preservation of room layout, lighting, furniture count, and materials. Settle gently into a stable final view."""),
+    ("dolly-left", "Dolly left", """Five-second, 2K, 16:9 image-to-video.
+The physical camera trucks substantially farther to the left across the scene over the full five seconds while smoothly yawing right to keep the main subject composed. Decisive continuous movement with strong natural 3D parallax between foreground, middle-ground, and background. Constant camera height and focal length. No orbit, zoom, people, object motion, or furniture redesign. Exact preservation of room layout, lighting, furniture count, and materials. Settle gently into a stable final view."""),
+    ("orbit-right", "Orbit right", """Five-second, 2K, 16:9 image-to-video.
+The physical camera makes a substantial, decisive orbit to the right around the centered subject over the full five seconds, revealing a clearly different viewpoint with strong coherent parallax. Smooth continuous movement at constant camera height, distance, and focal length, settling gently into a stable final view. The subject remains completely motionless. No zoom, pose change, expression change, anatomy change, clothing change, or background redesign. Exact preservation of identity, proportions, materials, lighting, and all visible details."""),
+    ("orbit-left", "Orbit left", """Five-second, 2K, 16:9 image-to-video.
+The physical camera makes a substantial, decisive orbit to the left around the centered subject over the full five seconds, revealing a clearly different viewpoint with strong coherent parallax. Smooth continuous movement at constant camera height, distance, and focal length, settling gently into a stable final view. The subject remains completely motionless. No zoom, pose change, expression change, anatomy change, clothing change, or background redesign. Exact preservation of identity, proportions, materials, lighting, and all visible details."""),
+)
 DEFAULT_IMAGE_MODEL = "openai/gpt-image-2"
 DEFAULT_IMAGE_QUALITY = "medium"
 DEFAULT_VIDEO_MODEL = "minimax/hailuo-3"
@@ -664,25 +677,6 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
     dialogue_ready = int(state["dialogue_ready"]) == int(state["dialogue_total"])
     layers_ready = int(state["layers_ready"]) == int(state["layers_total"])
     audio_ready = dialogue_ready and layers_ready
-    if previous_shot is not None:
-        previous_video = previous_shot.get("video", {}).get("output_file")
-        previous_final = previous_shot.get("audio", {}).get("output_file")
-        previous_ready = (
-            _deck_file_ready(base, previous_video)
-            or _deck_file_ready(base, previous_final)
-        )
-        if previous_ready and shot.get("start_image", {}).get("output_file"):
-            button_markup_value = button_markup(
-                "use-previous-final-frame",
-                "Use previous final frame",
-                confirm=True,
-                confirm_message=(
-                    "Replace this shot's start image with the last frame of "
-                    f"{previous_shot.get('id', 'the previous shot')}? Existing "
-                    "video renders will not be changed."
-                ),
-            )
-            actions.append(button_markup_value)
     if int(state["dialogue_ready"]) < int(state["dialogue_total"]):
         button("generate-dialogue", "Generate voice")
     if not state["clip"] and shot.get("video", {}).get("output_file"):
@@ -1084,6 +1078,350 @@ def _deck_visual_assets(shot: dict, project: dict, base: Path,
     )
 
 
+def _studio_reference_gallery(project: dict, base: Path, deck_dir: Path,
+                              review_token: str | None,
+                              management_link: bool = True) -> str:
+    references = project.get("reference_images", {})
+    if not isinstance(references, dict) or not references:
+        return ""
+    project_dir = deck_dir.parent.resolve()
+    rows = []
+    for reference_id, reference in references.items():
+        if not isinstance(reference, dict):
+            continue
+        output_file = reference.get("output_file")
+        canonical = (base / output_file).resolve() \
+            if isinstance(output_file, str) and output_file else None
+        if canonical is None or not canonical.is_file():
+            preview = '<div class="reference-missing">Reference pending</div>'
+            controls = ""
+        else:
+            preview = (
+                f'<img class="reference-source-preview" '
+                f'src="{deck_asset_url(canonical, deck_dir)}" '
+                f'alt="Canonical reference {html.escape(str(reference_id), quote=True)}">'
+            )
+            source_paths = [canonical, *list_reference_versions(project_dir, str(reference_id))]
+            source_options = []
+            for source_index, source in enumerate(source_paths):
+                source_value = source.relative_to(base.resolve()).as_posix()
+                label = "Canonical" if source_index == 0 else source.stem
+                source_options.append(
+                    f'<option value="{html.escape(source_value, quote=True)}" '
+                    f'data-preview-url="{deck_asset_url(source, deck_dir)}" '
+                    f'data-source-label="{html.escape(label, quote=True)}">'
+                    f'{html.escape(label)}</option>'
+                )
+            preset_options = "".join(
+                f'<option value="{html.escape(preset_id, quote=True)}" '
+                f'data-prompt="{html.escape(prompt, quote=True)}">{html.escape(label)}</option>'
+                for preset_id, label, prompt in REFERENCE_MOTION_PRESETS
+            )
+            default_prompt = REFERENCE_MOTION_PRESETS[0][2]
+            generate = ""
+            if review_token is not None:
+                generate = (
+                    '<button class="action-button reference-motion-generate" type="button" '
+                    'data-action="generate-reference-motion" data-confirm="true" '
+                    f'data-reference-id="{html.escape(str(reference_id), quote=True)}">'
+                    'Generate motion clip</button>'
+                )
+            controls = (
+                '<div class="reference-motion-manager">'
+                '<div class="reference-motion-fields">'
+                f'<label>Source<select class="reference-motion-source">{"".join(source_options)}</select></label>'
+                f'<label>Camera move<select class="reference-motion-preset">{preset_options}</select></label>'
+                f'<label class="wide">Motion prompt<textarea class="reference-motion-prompt">{html.escape(default_prompt)}</textarea></label>'
+                f'</div>{generate}</div>'
+            )
+        clips = []
+        for clip in list_motion_candidates(project_dir, str(reference_id)):
+            save = ""
+            if review_token is not None:
+                save = (
+                    '<button class="action-button reference-frame-save" type="button" '
+                    'data-action="save-reference-frame" data-confirm="false" '
+                    f'data-reference-id="{html.escape(str(reference_id), quote=True)}" '
+                    f'data-motion-file="{html.escape(clip.name, quote=True)}">Save frame version</button>'
+                )
+            clips.append(
+                '<div class="reference-motion-clip">'
+                f'<video controls muted preload="metadata" src="{deck_asset_url(clip, deck_dir)}"></video>'
+                '<div class="reference-motion-scrubber">'
+                '<input type="range" min="0" max="1" step="0.001" value="1" '
+                'aria-label="Reference motion frame timestamp">'
+                '<output>Loading duration...</output>'
+                f'{save}</div></div>'
+            )
+        versions = list_reference_versions(project_dir, str(reference_id))
+        version_strip = "".join(
+            f'<a href="{deck_asset_url(version, deck_dir)}" target="_blank" rel="noopener">'
+            f'<img src="{deck_asset_url(version, deck_dir)}" alt="Version {html.escape(version.stem, quote=True)}"></a>'
+            for version in versions
+        )
+        rows.append(
+            '<article class="reference-row">'
+            f'<div class="reference-canonical">{preview}<div><strong>{html.escape(str(reference_id))}</strong>'
+            f'<span class="reference-preview-label" '
+            f'data-aspect-ratio="{html.escape(str(reference.get("aspect_ratio", "reference")), quote=True)}">'
+            f'Viewing Canonical / {html.escape(str(reference.get("aspect_ratio", "reference")))}</span></div></div>'
+            f'{controls}<div class="reference-motion-clips">{"".join(clips)}</div>'
+            f'<div class="reference-version-strip">{version_strip}</div></article>'
+        )
+    link = (
+        '<a class="review-link" href="references.html">Manage reference library '
+        '<span>&#8594;</span></a>' if management_link else ""
+    )
+    return (
+        '<section class="reference-gallery" aria-labelledby="reference-gallery-title">'
+        '<div class="section-head"><div><div class="eyebrow">Viewpoint exploration</div>'
+        '<h2 id="reference-gallery-title">Reference gallery</h2></div>'
+        '<div><p>Canonical anchors, generated camera moves, and versioned viewpoints.</p>'
+        f'{link}</div></div>'
+        f'<div class="reference-list">{"".join(rows)}</div></section>'
+    )
+
+
+def _studio_reference_summary(project: dict, base: Path,
+                              deck_dir: Path) -> str:
+    references = project.get("reference_images", {})
+    if not isinstance(references, dict):
+        references = {}
+    project_dir = deck_dir.parent.resolve()
+    ready = 0
+    versions = 0
+    motions = 0
+    for reference_id, entry in references.items():
+        if isinstance(entry, dict) and isinstance(entry.get("output_file"), str) \
+                and (base / entry["output_file"]).is_file():
+            ready += 1
+        versions += len(list_reference_versions(project_dir, str(reference_id)))
+        motions += len(list_motion_candidates(project_dir, str(reference_id)))
+    return (
+        '<section class="reference-hub" aria-labelledby="reference-hub-title">'
+        '<div><div class="eyebrow">Canonical anchors</div>'
+        '<h2 id="reference-hub-title">Reference library</h2>'
+        '<p>Create and remove references, explore camera moves, and save new viewpoints.</p></div>'
+        '<div class="reference-hub-stats">'
+        f'<span><strong>{ready}/{len(references)}</strong> ready</span>'
+        f'<span><strong>{motions}</strong> motion clips</span>'
+        f'<span><strong>{versions}</strong> saved views</span></div>'
+        '<a class="review-link" href="references.html">Open reference library '
+        '<span>&#8594;</span></a></section>'
+    )
+
+
+def create_reference_library_page(storyboard: dict, base: Path, deck_dir: Path,
+                                                                    review_token: str | None = None) -> Path:
+        project = storyboard.get("project", {})
+        references = project.get("reference_images", {})
+        explorer = _studio_reference_gallery(
+                project, base, deck_dir, review_token, management_link=False
+        )
+        rows = []
+        for reference_id, entry in references.items():
+                output_file = entry.get("output_file")
+                output_path = base / output_file if isinstance(output_file, str) else None
+                if output_path is not None and output_path.is_file():
+                        preview = (
+                                f'<img src="{deck_asset_url(output_path, deck_dir)}" '
+                                f'alt="Canonical reference {html.escape(reference_id)}">'
+                        )
+                        state = "Canonical ready"
+                else:
+                        preview = '<div class="missing"><span>Image pending</span></div>'
+                        state = "Pending generation"
+                usages = reference_usages(storyboard, reference_id)
+                usage_text = f"{len(usages)} dependenc{'y' if len(usages) == 1 else 'ies'}"
+                usage_detail = ", ".join(usages) if usages else "No storyboard dependencies"
+                disabled = " disabled" if usages or review_token is None else ""
+                rows.append(
+                        '<article class="reference-item">'
+                        f'<div class="preview">{preview}</div><div class="copy">'
+                        f'<div class="reference-id">{html.escape(reference_id)}</div>'
+                        f'<h2>{html.escape(str(entry.get("name", reference_id.replace("_", " ").title())))}</h2>'
+                        f'<p class="state">{state} / {html.escape(str(entry.get("aspect_ratio", "16:9")))} / '
+                        f'{html.escape(str(entry.get("model", DEFAULT_IMAGE_MODEL)))}</p>'
+                        f'<p title="{html.escape(usage_detail, quote=True)}">{html.escape(usage_text)}. '
+                        f'{html.escape(usage_detail)}</p>'
+                        f'<button class="remove-button" type="button" data-reference-id="{html.escape(reference_id, quote=True)}"'
+                        f'{disabled}>Remove from library</button></div></article>'
+                )
+        if not rows:
+                rows.append('<p class="empty">No references are registered yet.</p>')
+        options = "".join(
+                f'<option value="{html.escape(value, quote=True)}">{html.escape(value)}</option>'
+                for value in REFERENCE_ASPECT_RATIOS
+        )
+        controls = ""
+        script = ""
+        if review_token is not None:
+                controls = f"""
+                <section class="create-panel" aria-labelledby="create-title">
+                        <div><div class="eyebrow">New canonical anchor</div><h2 id="create-title">Create reference image</h2></div>
+                        <form id="reference-form">
+                                <label>Reference ID<input name="reference_id" required maxlength="80" pattern="[A-Za-z0-9_-]+" placeholder="engine_room"></label>
+                                <label>Aspect ratio<select name="aspect_ratio">{options}</select></label>
+                                <label class="wide">Image prompt<textarea name="reference_prompt" required maxlength="20000" placeholder="Describe a clean, inspectable canonical reference image."></textarea></label>
+                                <button type="submit">Generate reference</button>
+                        </form>
+                </section>"""
+                script = f"""<script>
+const studioToken = {json.dumps(review_token)};
+const form = document.querySelector('#reference-form');
+const buttons = [...document.querySelectorAll('button')];
+const actionButtons = [...document.querySelectorAll('.action-button')];
+const actionPanel = document.querySelector('.action-panel');
+const status = document.querySelector('#action-status');
+const output = document.querySelector('#action-output');
+let observedRunningJob = null;
+function setBusy(value) {{ buttons.forEach(button => button.disabled = value || button.dataset.blocked === 'true'); }}
+function presentJob(job) {{
+    actionPanel.classList.toggle('failed', job.status === 'failed');
+    const running = job.status === 'running';
+    setBusy(running);
+    if (job.status === 'idle') {{
+        status.textContent = 'Library controls ready';
+        return;
+    }}
+    const label = (job.action || 'Studio action').replaceAll('-', ' ');
+    const elapsed = Number.isFinite(job.elapsed_seconds) ?
+        ` (${{Math.floor(job.elapsed_seconds / 60)}}m ${{job.elapsed_seconds % 60}}s elapsed)` : '';
+    status.textContent = running ? `${{label}} is running...${{elapsed}}` :
+        job.status === 'succeeded' ? `${{label}} completed.` : `${{label}} failed.`;
+    output.textContent = job.output || '';
+    output.hidden = !job.output;
+}}
+async function fetchCurrentJob() {{
+    const response = await fetch('/api/actions/current', {{
+        headers: {{'X-Review-Token': studioToken}},
+    }});
+    const job = await response.json();
+    if (!response.ok) throw new Error(job.error || 'Could not read action status');
+    return job;
+}}
+async function monitorStudioJobs() {{
+    while (true) {{
+        try {{
+            const job = await fetchCurrentJob();
+            presentJob(job);
+            if (job.status === 'running') observedRunningJob = job.id;
+            if (observedRunningJob && job.id === observedRunningJob &&
+                    job.status === 'succeeded') {{
+                location.reload();
+                return;
+            }}
+        }} catch (error) {{
+            status.textContent = error.message;
+        }}
+        await new Promise(resolve => setTimeout(resolve, 1000));
+    }}
+}}
+async function submitAction(payload, message) {{
+    setBusy(true); status.textContent = message; output.hidden = true;
+    try {{
+        const response = await fetch('/api/actions', {{method: 'POST', headers: {{'Content-Type': 'application/json', 'X-Review-Token': studioToken}}, body: JSON.stringify(payload)}});
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Action failed');
+        observedRunningJob = result.id;
+        presentJob(result);
+    }} catch (error) {{
+        actionPanel.classList.add('failed');
+        status.textContent = 'Could not start Studio action.';
+        output.textContent = error.message;
+        output.hidden = false;
+        setBusy(false);
+    }}
+}}
+form.addEventListener('submit', event => {{
+    event.preventDefault();
+    if (!confirm('Generate one paid canonical reference image with OpenRouter?')) return;
+    const data = new FormData(form);
+    submitAction({{action: 'create-reference-image', reference_id: data.get('reference_id'), reference_prompt: data.get('reference_prompt'), aspect_ratio: data.get('aspect_ratio')}}, 'Generating canonical reference...');
+}});
+actionButtons.forEach(button => button.addEventListener('click', () => {{
+    if (button.dataset.confirm === 'true' &&
+            !confirm(`${{button.textContent}} may use paid generation APIs. Continue?`)) return;
+    const payload = {{action: button.dataset.action, reference_id: button.dataset.referenceId}};
+    if (button.dataset.action === 'generate-reference-motion') {{
+        const manager = button.closest('.reference-motion-manager');
+        payload.source_image = manager.querySelector('.reference-motion-source').value;
+        payload.motion_prompt = manager.querySelector('.reference-motion-prompt').value;
+    }} else if (button.dataset.action === 'save-reference-frame') {{
+        const clip = button.closest('.reference-motion-clip');
+        payload.motion_file = button.dataset.motionFile;
+        payload.frame_timestamp = Number(clip.querySelector('input[type="range"]').value);
+    }}
+    submitAction(payload, button.textContent + '...');
+}}));
+document.querySelectorAll('.remove-button').forEach(button => {{
+    if (button.disabled) button.dataset.blocked = 'true';
+    button.addEventListener('click', () => {{
+        const id = button.dataset.referenceId;
+        if (!confirm(`Remove ${{id}} from the library? Existing media files will be retained.`)) return;
+        submitAction({{action: 'remove-reference-image', reference_id: id}}, 'Removing reference definition...');
+    }});
+}});
+document.querySelectorAll('.reference-motion-source').forEach(select => {{
+    select.addEventListener('change', () => {{
+        const row = select.closest('.reference-row');
+        const option = select.selectedOptions[0];
+        const preview = row.querySelector('.reference-source-preview');
+        const label = row.querySelector('.reference-preview-label');
+        preview.src = option.dataset.previewUrl;
+        preview.alt = `Selected reference source ${{option.dataset.sourceLabel}}`;
+        label.textContent = `Viewing ${{option.dataset.sourceLabel}} / ${{label.dataset.aspectRatio}}`;
+    }});
+}});
+document.querySelectorAll('.reference-motion-preset').forEach(select => {{
+    select.addEventListener('change', () => {{
+        select.closest('.reference-motion-manager').querySelector('.reference-motion-prompt').value =
+            select.selectedOptions[0].dataset.prompt;
+    }});
+}});
+document.querySelectorAll('.reference-motion-clip').forEach(clip => {{
+    const video = clip.querySelector('video');
+    const slider = clip.querySelector('input[type="range"]');
+    const timestamp = clip.querySelector('output');
+    const showTime = () => {{ timestamp.value = `${{Number(slider.value).toFixed(3)}} s`; }};
+    video.addEventListener('loadedmetadata', () => {{
+        const finalVisibleFrame = Math.max(0, video.duration - (1 / 24));
+        slider.max = finalVisibleFrame.toFixed(6);
+        slider.value = finalVisibleFrame.toFixed(6);
+        video.currentTime = finalVisibleFrame;
+        showTime();
+    }});
+    slider.addEventListener('input', () => {{
+        video.pause();
+        video.currentTime = Number(slider.value);
+        showTime();
+    }});
+}});
+monitorStudioJobs();
+</script>"""
+        page = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reference Library / {html.escape(str(project.get('title', 'Storyboard')))}</title>
+<style>
+:root {{ --ink:#edf6ff; --dim:#8eabc0; --line:#21415a; --cyan:#67d4e8; --danger:#ff9a92; }}
+* {{ box-sizing:border-box; }} body {{ margin:0; color:var(--ink); background:#04111e; font:15px/1.5 Avenir Next, Avenir, sans-serif; }}
+header, main, footer {{ width:min(100% - 40px, 1240px); margin:auto; }} header {{ display:flex; justify-content:space-between; align-items:end; gap:24px; padding:42px 0 24px; border-bottom:1px solid var(--line); }}
+.eyebrow,.reference-id,label {{ color:var(--cyan); font-size:.72rem; font-weight:800; text-transform:uppercase; }} h1,h2 {{ margin:4px 0; font-family:Georgia,serif; font-weight:600; }} h1 {{ font-size:clamp(2rem,5vw,4.4rem); }} a {{ color:var(--cyan); text-decoration:none; }} main {{ display:grid; gap:34px; padding:34px 0; }}
+.create-panel {{ display:grid; grid-template-columns:minmax(220px,.55fr) minmax(0,1.45fr); gap:28px; padding:24px; border:1px solid var(--line); background:#081d31; }} form {{ display:grid; grid-template-columns:1fr 160px; gap:14px; }} label {{ display:grid; gap:6px; }} label.wide {{ grid-column:1/-1; }} input,select,textarea {{ width:100%; min-height:42px; padding:9px 10px; color:var(--ink); background:#04111e; border:1px solid #315b7c; font:inherit; }} textarea {{ min-height:130px; resize:vertical; }}
+button {{ justify-self:start; min-height:40px; padding:9px 14px; color:#04111e; background:var(--cyan); border:0; font-weight:800; cursor:pointer; }} button:disabled {{ cursor:not-allowed; opacity:.28; filter:grayscale(1); }} .remove-button {{ color:var(--danger); background:transparent; border:1px solid #6f3c42; }}
+.library-grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border-top:1px solid var(--line); border-left:1px solid var(--line); }} .reference-item {{ display:grid; grid-template-columns:180px minmax(0,1fr); min-width:0; border-right:1px solid var(--line); border-bottom:1px solid var(--line); background:#071a2c; }} .preview,.missing {{ aspect-ratio:1; background:#020914; }} .preview img {{ width:100%; height:100%; object-fit:cover; }} .missing {{ display:grid; place-items:center; color:var(--dim); }} .copy {{ display:grid; align-content:start; gap:8px; padding:20px; min-width:0; }} .copy p {{ margin:0; color:var(--dim); overflow-wrap:anywhere; }} .state {{ font-size:.74rem; }}
+.reference-gallery {{ margin-top:16px; }} .section-head {{ display:flex; align-items:end; justify-content:space-between; gap:24px; margin-bottom:18px; }} .section-head p {{ max-width:620px; margin:0; color:var(--dim); }} .reference-list {{ border-top:1px solid var(--line); }} .reference-row {{ display:grid; grid-template-columns:minmax(220px,.7fr) minmax(320px,1fr); gap:20px 28px; padding:24px 0; border-bottom:1px solid var(--line); }} .reference-canonical {{ display:grid; gap:10px; align-content:start; }} .reference-canonical img,.reference-missing {{ width:100%; aspect-ratio:16/9; object-fit:contain; border:1px solid #315b7c; background:#020914; }} .reference-missing {{ display:grid; place-items:center; color:var(--dim); }} .reference-canonical>div {{ display:flex; justify-content:space-between; gap:12px; }} .reference-canonical span {{ color:var(--dim); font-size:.72rem; text-transform:uppercase; }} .reference-motion-manager {{ display:grid; gap:12px; align-content:start; }} .reference-motion-fields {{ display:grid; grid-template-columns:1fr 1fr; gap:10px; }} .reference-motion-fields label {{ display:grid; gap:5px; color:var(--dim); font-size:.7rem; text-transform:uppercase; }} .reference-motion-fields .wide {{ grid-column:1/-1; }} .reference-motion-fields select,.reference-motion-fields textarea {{ width:100%; min-height:38px; padding:8px; color:var(--ink); border:1px solid #315b7c; background:#04111e; font:inherit; }} .reference-motion-fields textarea {{ min-height:112px; resize:vertical; line-height:1.45; }} .reference-motion-clips {{ grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; }} .reference-motion-clip {{ min-width:0; border-top:1px solid #18364e; padding-top:14px; }} .reference-motion-clip video {{ width:100%; aspect-ratio:16/9; background:#020914; }} .reference-motion-scrubber {{ display:grid; grid-template-columns:minmax(120px,1fr) 76px auto; gap:10px; align-items:center; margin-top:9px; }} .reference-motion-scrubber input {{ width:100%; accent-color:var(--cyan); }} .reference-motion-scrubber output {{ color:#bfd4e5; font:.72rem SFMono-Regular,Consolas,monospace; text-align:right; }} .reference-version-strip {{ grid-column:1/-1; display:flex; gap:8px; overflow-x:auto; }} .reference-version-strip img {{ width:112px; aspect-ratio:16/9; object-fit:cover; border:1px solid #315b7c; }}
+.action-panel {{ position:sticky; top:12px; z-index:10; display:grid; gap:8px; padding:18px; border:1px solid #315b7c; border-left:3px solid var(--cyan); box-shadow:0 10px 28px #020914cc; background:#081d31; }} .action-panel.failed {{ border-color:#8b4549; border-left-color:var(--danger); }} .action-panel.failed strong {{ color:var(--danger); }} pre {{ max-height:180px; overflow:auto; white-space:pre-wrap; color:var(--dim); }} footer {{ padding:22px 0 36px; border-top:1px solid var(--line); color:var(--dim); }}
+@media(max-width:800px) {{ header,.create-panel,.reference-row {{ grid-template-columns:1fr; align-items:start; }} header {{ flex-direction:column; }} .library-grid {{ grid-template-columns:1fr; }} }} @media(max-width:520px) {{ header,main,footer {{ width:min(100% - 24px,1240px); }} form,.reference-item,.reference-motion-clips,.reference-motion-fields {{ grid-template-columns:1fr; }} .reference-motion-fields .wide {{ grid-column:auto; }} .reference-motion-scrubber {{ grid-template-columns:1fr auto; }} .reference-frame-save {{ grid-column:1/-1; }} .preview {{ aspect-ratio:16/9; }} .section-head {{ align-items:start; flex-direction:column; }} }}
+</style></head><body><header><div><div class="eyebrow">Studio / Reference management</div><h1>Reference library</h1></div><div><a href="index.html">Back to Studio</a> / <a href="../studio-operations.jsonl">Operation log</a></div></header>
+<main>{controls}<aside class="action-panel" aria-live="polite"><strong id="action-status">Checking Studio action status...</strong><pre id="action-output" hidden></pre></aside><section><div class="eyebrow">Canonical anchors</div><h2>Current references</h2><div class="library-grid">{''.join(rows)}</div></section>{explorer}</main>
+<footer>Removing a definition never deletes its prompt, canonical image, versions, or motion candidates.</footer>{script}</body></html>"""
+        output = deck_dir / "references.html"
+        output.write_text(page, encoding="utf-8")
+        log(f"reference library page saved: {output}")
+        return output
+
+
 def create_studio_index(storyboard: dict, base: Path, deck_dir: Path,
                         shots: list[dict],
                         review_token: str | None = None) -> Path:
@@ -1198,6 +1536,7 @@ def create_studio_index(storyboard: dict, base: Path, deck_dir: Path,
     visual_asset_panel = _studio_visual_asset_panel(
         project, shots, base, deck_dir, review_token
     )
+    reference_gallery = _studio_reference_summary(project, base, deck_dir)
     action_panel = ""
     action_script = ""
     if review_token is not None:
@@ -1271,10 +1610,20 @@ actionButtons.forEach((button) => button.addEventListener('click', async () => {
         if (button.dataset.reviewerFor) {{
             payload.reviewer = document.getElementById(button.dataset.reviewerFor).value;
         }}
+        if (button.dataset.action === 'generate-reference-motion') {{
+            const manager = button.closest('.reference-motion-manager');
+            payload.source_image = manager.querySelector('.reference-motion-source').value;
+            payload.motion_prompt = manager.querySelector('.reference-motion-prompt').value;
+        }}
+        if (button.dataset.action === 'save-reference-frame') {{
+            const clip = button.closest('.reference-motion-clip');
+            payload.motion_file = button.dataset.motionFile;
+            payload.frame_timestamp = Number(clip.querySelector('input[type="range"]').value);
+        }}
         if (button.dataset.action === 'update-visual-asset') {{
             const editor = button.closest('.visual-asset-summary');
             const lines = (selector) => editor.querySelector(selector).value
-                .split('\n').map((value) => value.trim()).filter(Boolean);
+                .split('\\n').map((value) => value.trim()).filter(Boolean);
             payload.asset_patch = {{
                 type: editor.querySelector('.asset-edit-type').value,
                 name: editor.querySelector('.asset-edit-name').value,
@@ -1304,6 +1653,41 @@ actionButtons.forEach((button) => button.addEventListener('click', async () => {
     }}
 }}));
 refreshButton.addEventListener('click', () => location.reload());
+document.querySelectorAll('.reference-motion-source').forEach((select) => {{
+    select.addEventListener('change', () => {{
+        const row = select.closest('.reference-row');
+        const option = select.selectedOptions[0];
+        const preview = row.querySelector('.reference-source-preview');
+        const label = row.querySelector('.reference-preview-label');
+        preview.src = option.dataset.previewUrl;
+        preview.alt = `Selected reference source ${{option.dataset.sourceLabel}}`;
+        label.textContent = `Viewing ${{option.dataset.sourceLabel}} / ${{label.dataset.aspectRatio}}`;
+    }});
+}});
+document.querySelectorAll('.reference-motion-preset').forEach((select) => {{
+    select.addEventListener('change', () => {{
+        select.closest('.reference-motion-manager').querySelector('.reference-motion-prompt').value =
+            select.selectedOptions[0].dataset.prompt;
+    }});
+}});
+document.querySelectorAll('.reference-motion-clip').forEach((clip) => {{
+    const video = clip.querySelector('video');
+    const slider = clip.querySelector('input[type="range"]');
+    const output = clip.querySelector('output');
+    const showTime = () => {{ output.value = `${{Number(slider.value).toFixed(3)}} s`; }};
+    video.addEventListener('loadedmetadata', () => {{
+        const finalVisibleFrame = Math.max(0, video.duration - (1 / 24));
+        slider.max = finalVisibleFrame.toFixed(6);
+        slider.value = finalVisibleFrame.toFixed(6);
+        video.currentTime = finalVisibleFrame;
+        showTime();
+    }});
+    slider.addEventListener('input', () => {{
+        video.pause();
+        video.currentTime = Number(slider.value);
+        showTime();
+    }});
+}});
 fetchStatus().catch((error) => {{ actionStatus.textContent = error.message; }});
 </script>"""
     page = f"""<!doctype html>
@@ -1356,6 +1740,35 @@ fetchStatus().catch((error) => {{ actionStatus.textContent = error.message; }});
         .budget-note {{ margin: 13px 0 0; color: #7897ae; font-size: 0.72rem; line-height: 1.5; }}
         .budget-note code {{ display: inline; margin: 0; }}
         .visual-assets-overview {{ margin: 0 0 58px; }}
+        .reference-hub {{ display: grid; grid-template-columns: minmax(240px, 1fr) auto auto; gap: 28px; align-items: center; margin: 0 0 58px; padding: 22px 24px; border: 1px solid var(--line); background: #081d31; }}
+        .reference-hub p {{ max-width: 580px; margin: 7px 0 0; color: var(--dim); }}
+        .reference-hub-stats {{ display: flex; gap: 24px; }}
+        .reference-hub-stats span {{ color: var(--dim); font-size: .72rem; text-transform: uppercase; }}
+        .reference-hub-stats strong {{ display: block; color: var(--ink); font: 600 1.2rem Georgia, serif; }}
+        .reference-hub .review-link {{ min-width: 180px; margin: 0; }}
+        .reference-gallery {{ margin: 0 0 58px; }}
+        .reference-list {{ border-top: 1px solid var(--line); }}
+        .reference-row {{ display: grid; grid-template-columns: minmax(220px, .7fr) minmax(320px, 1fr); gap: 20px 28px; padding: 24px 0; border-bottom: 1px solid var(--line); }}
+        .reference-canonical {{ display: grid; gap: 10px; align-content: start; }}
+        .reference-canonical img, .reference-missing {{ width: 100%; aspect-ratio: 16 / 9; object-fit: contain; border: 1px solid #315b7c; background: #020914; }}
+        .reference-missing {{ display: grid; place-items: center; color: var(--dim); }}
+        .reference-canonical > div {{ display: flex; justify-content: space-between; gap: 12px; }}
+        .reference-canonical span {{ color: var(--dim); font-size: .72rem; text-transform: uppercase; }}
+        .reference-motion-manager {{ display: grid; gap: 12px; align-content: start; }}
+        .reference-motion-fields {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }}
+        .reference-motion-fields label {{ display: grid; gap: 5px; color: var(--dim); font-size: .7rem; text-transform: uppercase; }}
+        .reference-motion-fields .wide {{ grid-column: 1 / -1; }}
+        .reference-motion-fields select, .reference-motion-fields textarea {{ width: 100%; min-height: 38px; padding: 8px; color: var(--ink); border: 1px solid #315b7c; background: #04111e; font: inherit; }}
+        .reference-motion-fields textarea {{ min-height: 112px; resize: vertical; line-height: 1.45; }}
+        .reference-motion-generate {{ justify-self: start; }}
+        .reference-motion-clips {{ grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }}
+        .reference-motion-clip {{ min-width: 0; border-top: 1px solid #18364e; padding-top: 14px; }}
+        .reference-motion-clip video {{ width: 100%; aspect-ratio: 16 / 9; background: #020914; }}
+        .reference-motion-scrubber {{ display: grid; grid-template-columns: minmax(120px, 1fr) 76px auto; gap: 10px; align-items: center; margin-top: 9px; }}
+        .reference-motion-scrubber input {{ width: 100%; accent-color: var(--cyan); }}
+        .reference-motion-scrubber output {{ color: #bfd4e5; font: .72rem "SFMono-Regular", Consolas, monospace; text-align: right; }}
+        .reference-version-strip {{ grid-column: 1 / -1; display: flex; gap: 8px; overflow-x: auto; }}
+        .reference-version-strip img {{ width: 112px; aspect-ratio: 16 / 9; object-fit: cover; border: 1px solid #315b7c; }}
         .visual-asset-grid {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }}
         .visual-asset-summary {{ display: grid; gap: 8px; min-height: 112px; padding: 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: #081d31; }}
         .visual-asset-summary > span {{ color: var(--dim); font-size: 0.72rem; text-transform: uppercase; }}
@@ -1396,8 +1809,8 @@ fetchStatus().catch((error) => {{ actionStatus.textContent = error.message; }});
         .review-link {{ display: flex; justify-content: space-between; margin-top: 18px; color: var(--cyan); font-size: 0.78rem; font-weight: 800; text-decoration: none; text-transform: uppercase; }}
         footer {{ display: flex; justify-content: space-between; gap: 20px; padding: 22px 0 34px; color: var(--dim); border-top: 1px solid var(--line); font-size: 0.76rem; }}
         footer a {{ color: var(--cyan); text-decoration: none; }}
-        @media (max-width: 1000px) {{ .workflow, .shots, .budget-grid, .visual-asset-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
-        @media (max-width: 680px) {{ header {{ grid-template-columns: 1fr; min-height: 0; padding-top: 34px; }} .completion {{ width: auto; border-left: 0; border-top: 1px solid var(--line); padding: 20px 0 0; }} .workflow, .shots, .budget-grid, .visual-asset-grid {{ grid-template-columns: 1fr; }} .section-head, footer, .action-panel {{ align-items: start; flex-direction: column; }} .action-panel pre {{ max-width: 100%; width: 100%; }} header, main, footer {{ width: min(100% - 28px, 1460px); }} }}
+        @media (max-width: 1000px) {{ .workflow, .shots, .budget-grid, .visual-asset-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} .reference-row {{ grid-template-columns: 1fr; }} .reference-hub {{ grid-template-columns: 1fr auto; }} .reference-hub-stats {{ grid-row: 2; }} }}
+        @media (max-width: 680px) {{ header {{ grid-template-columns: 1fr; min-height: 0; padding-top: 34px; }} .completion {{ width: auto; border-left: 0; border-top: 1px solid var(--line); padding: 20px 0 0; }} .workflow, .shots, .budget-grid, .visual-asset-grid, .reference-motion-clips, .reference-hub {{ grid-template-columns: 1fr; }} .reference-hub-stats {{ grid-row: auto; flex-wrap: wrap; }} .reference-motion-fields {{ grid-template-columns: 1fr; }} .reference-motion-fields .wide {{ grid-column: auto; }} .reference-motion-scrubber {{ grid-template-columns: 1fr auto; }} .reference-frame-save {{ grid-column: 1 / -1; }} .section-head, footer, .action-panel {{ align-items: start; flex-direction: column; }} .action-panel pre {{ max-width: 100%; width: 100%; }} header, main, footer {{ width: min(100% - 28px, 1460px); }} }}
     </style>
 </head>
 <body>
@@ -1409,10 +1822,11 @@ fetchStatus().catch((error) => {{ actionStatus.textContent = error.message; }});
         <section aria-labelledby="workflow-title"><div class="section-head"><h2 id="workflow-title">Production path</h2><p>Move from the approved storyboard through picture, performance, sound, and final shot review. Each stage reflects files currently available in the project.</p></div><ol class="workflow">{stages}</ol></section>
         {action_panel}
         {bom_panel}
+        {reference_gallery}
         {visual_asset_panel}
         <section aria-labelledby="shots-title"><div class="section-head"><h2 id="shots-title">Shot floor</h2><p>Open any shot to inspect its frame, prompt, dialogue, sound layers, lip sync, and final render.</p></div><div class="shots">{"".join(shot_cards)}</div></section>
     </main>
-    <footer><span>Generated from storyboard.json / refresh with --create-deck</span><span>{storyboard_link}</span></footer>
+    <footer><span>Generated from storyboard.json / refresh with --create-deck</span><span>{storyboard_link} / <a href="../studio-operations.jsonl">Operation log</a></span></footer>
     {action_script}
 </body>
 </html>
@@ -1503,6 +1917,8 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
 
         studio_page = create_studio_index(
             storyboard, base, deck_dir, shots, review_token)
+        create_reference_library_page(
+            storyboard, base, deck_dir, review_token)
 
         all_shots = storyboard["shots"]
         previous_by_id = {
@@ -2037,13 +2453,18 @@ def post_image(payload: dict, api_key: str, out_path: Path, label: str,
 
 def generate_reference_anchors(storyboard: dict, api_key: str, base: Path,
                                force: bool,
-                               image_model: str | None = None) -> None:
+                               image_model: str | None = None,
+                               reference_id: str | None = None) -> None:
     """Generate the project's canonical reference anchor images if missing.
 
     `image_model` (optional) overrides each entry's 'model' from the JSON.
     """
     refs_cfg = storyboard.get("project", {}).get("reference_images", {})
+    if reference_id is not None and reference_id not in refs_cfg:
+        raise VisualAssetError(f"unknown reference '{reference_id}'")
     for key, entry in refs_cfg.items():
+        if reference_id is not None and key != reference_id:
+            continue
         out_path = base / entry["output_file"]
         if out_path.exists() and not force:
             log(f"[ref:{key}] anchor exists: {out_path}")
@@ -2401,6 +2822,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="only process the given shot ids")
     parser.add_argument("--refs-only", action="store_true",
                         help="generate only the reference anchor images")
+    parser.add_argument("--reference-id", metavar="ID",
+                        help="with --refs-only, generate exactly one reference")
     parser.add_argument("--images-only", action="store_true",
                         help="generate anchors + start images, do not render clips")
     parser.add_argument("--force-images", action="store_true",
@@ -2482,7 +2905,7 @@ def main(argv: list[str] | None = None) -> None:
 
     api_key = args.api_key or os.environ.get("OPENROUTER_API_KEY")
     if not api_key and not args.dry_run and not args.play \
-            and not args.create_deck and not args.review_deck \
+            and not args.create_deck \
             and not args.validate_dialogue \
             and not args.validate_audio \
             and not args.voices_only and not args.audio_only \
@@ -2697,7 +3120,8 @@ def main(argv: list[str] | None = None) -> None:
     else:
         generate_reference_anchors(storyboard, api_key, base,
                                    force=args.force_images,
-                                   image_model=args.image_model)
+                                   image_model=args.image_model,
+                                   reference_id=args.reference_id)
     if args.refs_only:
         return
 

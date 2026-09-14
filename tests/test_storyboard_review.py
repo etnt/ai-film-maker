@@ -1,6 +1,9 @@
 import json
+import hashlib
+import io
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -256,6 +259,16 @@ class StoryboardReviewTests(unittest.TestCase):
         build_mix.assert_called_once()
         mux_video.assert_called_once()
         render_deck.assert_called_once()
+        records = [
+            json.loads(line) for line in
+            (self.project / "studio-operations.jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines()
+        ]
+        self.assertEqual([record["event"] for record in records], ["started", "finished"])
+        self.assertEqual(records[0]["operation"], "remix-shot")
+        self.assertEqual(records[0]["parameters"]["shot_id"], "shot-01")
+        self.assertEqual(records[1]["result"]["final"], "Project/clips/final/shot-01.mp4")
 
     def test_post_rejects_invalid_token(self) -> None:
         server = StoryboardReviewServer(
@@ -330,6 +343,10 @@ class StoryboardReviewTests(unittest.TestCase):
         ) as run:
             job = server.start_action("validate-audio")
             self.assertTrue(completed.wait(1))
+            for _ in range(100):
+                if server.action_status()["status"] != "running":
+                    break
+                time.sleep(0.01)
 
         status = server.action_status()
         self.assertEqual(job["status"], "running")
@@ -339,6 +356,36 @@ class StoryboardReviewTests(unittest.TestCase):
         self.assertIn("--validate-audio", command)
         self.assertEqual(command[-2:], ["--shots", "shot-01"])
         render_deck.assert_called_once()
+        records = [
+            json.loads(line) for line in
+            (self.project / "studio-operations.jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines()
+        ]
+        self.assertEqual([record["event"] for record in records], ["started", "finished"])
+        self.assertEqual(records[0]["operation_id"], records[1]["operation_id"])
+        self.assertEqual(records[0]["operation"], "validate-audio")
+        self.assertEqual(records[0]["parameters"]["shot_id"], None)
+        self.assertEqual(records[1]["status"], "succeeded")
+        self.assertIn("duration_seconds", records[1])
+        self.assertNotIn("test-token", json.dumps(records))
+        server.server_close()
+
+    def test_running_action_status_includes_elapsed_seconds(self) -> None:
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(), token="test-token",
+        )
+        server.action_job = {
+            "id": "job-01", "action": "generate-reference-motion",
+            "status": "running", "output": "",
+        }
+        server.action_started_at = time.monotonic() - 125
+
+        status = server.action_status()
+
+        self.assertEqual(status["elapsed_seconds"], 125)
         server.server_close()
 
     def test_studio_action_scopes_allowlisted_cli_to_valid_shot(self) -> None:
@@ -406,6 +453,59 @@ class StoryboardReviewTests(unittest.TestCase):
         self.assertIn("--asset-reference", command)
         self.assertNotIn("--force-images", command)
         self.assertEqual(server.action_status()["status"], "succeeded")
+        server.server_close()
+
+    def test_create_reference_image_persists_prompt_and_runs_only_new_reference(self) -> None:
+        self.storyboard["project"] = {"reference_images": {}}
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token", api_key="key",
+        )
+
+        with mock.patch(
+            "storyboard_review.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout="reference ready"),
+        ) as run:
+            server.start_action(
+                "create-reference-image", reference_id="new_room",
+                reference_prompt="A clear room reference.", aspect_ratio="16:9",
+            )
+            self.assertTrue(completed.wait(1))
+
+        persisted = json.loads(self.storyboard_path.read_text(encoding="utf-8"))
+        reference = persisted["project"]["reference_images"]["new_room"]
+        self.assertEqual(reference["model"], "openai/gpt-image-2")
+        prompt = self.project / "prompts" / "ref-new_room.txt"
+        self.assertEqual(prompt.read_text(encoding="utf-8"), "A clear room reference.\n")
+        command = run.call_args.args[0]
+        self.assertEqual(command[-3:], ["--refs-only", "--reference-id", "new_room"])
+        self.assertIn("--reference-id", command)
+        self.assertEqual(server.action_status()["status"], "succeeded")
+        server.server_close()
+
+    def test_remove_reference_image_unregisters_unused_reference(self) -> None:
+        self.storyboard["project"] = {"reference_images": {
+            "unused": {"output_file": "Project/images/ref-unused.png"},
+        }}
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token",
+        )
+
+        server.start_action("remove-reference-image", reference_id="unused")
+        self.assertTrue(completed.wait(1))
+
+        persisted = json.loads(self.storyboard_path.read_text(encoding="utf-8"))
+        self.assertNotIn("unused", persisted["project"]["reference_images"])
+        self.assertIn("retained", server.action_status()["output"])
         server.server_close()
 
     def test_visual_asset_approval_targets_configured_canonical(self) -> None:
@@ -530,6 +630,50 @@ class StoryboardReviewTests(unittest.TestCase):
         self.assertIn("-sseof", command)
         self.assertIn("reverse", command)
         self.assertEqual(command[command.index("-frames:v") + 1], "1")
+        sidecar = json.loads(
+            target.with_suffix(".png.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(sidecar["selection"], "final_frame")
+        self.assertIsNone(sidecar["source_frame_timestamp_seconds"])
+        self.assertEqual(
+            sidecar["asset_sha256"], hashlib.sha256(b"png frame").hexdigest()
+        )
+        self.assertEqual(
+            sidecar["source_video_sha256"], hashlib.sha256(b"video").hexdigest()
+        )
+
+    def test_extracts_selected_previous_frame_timestamp(self) -> None:
+        previous_clip = self.project / "clips" / "raw" / "shot-00.mp4"
+        previous_clip.parent.mkdir(parents=True)
+        previous_clip.write_bytes(b"video")
+        target = self.project / "images" / "shot-01.png"
+        self.storyboard["shots"][0]["start_image"] = {
+            "output_file": "Project/images/shot-01.png",
+        }
+        self.storyboard["shots"].insert(0, {
+            "id": "shot-00",
+            "video": {"output_file": "Project/clips/raw/shot-00.mp4"},
+        })
+
+        def write_frame(command, **kwargs):
+            Path(command[-1]).write_bytes(b"selected frame")
+            return SimpleNamespace(returncode=0, stdout="")
+
+        with mock.patch("storyboard_review.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch("storyboard_review.subprocess.run", side_effect=write_frame) as run:
+            extract_previous_final_frame(
+                self.storyboard, "shot-01", self.base, frame_timestamp=2.375
+            )
+
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("-ss") + 1], "2.375000")
+        self.assertNotIn("-sseof", command)
+        self.assertNotIn("reverse", command)
+        sidecar = json.loads(
+            target.with_suffix(".png.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(sidecar["selection"], "selected_timestamp")
+        self.assertEqual(sidecar["source_frame_timestamp_seconds"], 2.375)
 
     def test_studio_action_extracts_previous_frame_and_refreshes_deck(self) -> None:
         completed = threading.Event()
@@ -551,14 +695,106 @@ class StoryboardReviewTests(unittest.TestCase):
             return_value=(source, target),
         ) as extract:
             job = server.start_action(
-                "use-previous-final-frame", shot_id="shot-01"
+                "use-previous-final-frame", shot_id="shot-01",
+                frame_timestamp=2.375,
             )
             self.assertTrue(completed.wait(1))
 
         self.assertEqual(job["action"], "use-previous-final-frame")
         self.assertEqual(server.action_status()["status"], "succeeded")
-        extract.assert_called_once()
+        extract.assert_called_once_with(
+            self.storyboard, "shot-01", self.base, 2.375
+        )
         render_deck.assert_called_once()
+        server.server_close()
+
+    def test_reference_motion_action_uses_fixed_profile_and_refreshes(self) -> None:
+        canonical = self.project / "images" / "ref-suite.png"
+        canonical.parent.mkdir(parents=True)
+        canonical.write_bytes(b"reference")
+        self.storyboard["project"]["reference_images"] = {
+            "suite": {"output_file": "Project/images/ref-suite.png"}
+        }
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token", api_key="secret-key",
+        )
+        process = mock.Mock()
+        process.stdout = io.StringIO(
+            "Job submitted: generation-01 (status: queued)\n"
+            "[  15s] status: processing\n"
+        )
+        process.wait.return_value = 0
+
+        with mock.patch(
+            "storyboard_review.subprocess.Popen", return_value=process,
+        ) as popen:
+            server.start_action(
+                "generate-reference-motion", reference_id="suite",
+                source_image="Project/images/ref-suite.png",
+                motion_prompt="Slow lateral dolly right.",
+            )
+            self.assertTrue(completed.wait(1))
+
+        command = popen.call_args.args[0]
+        self.assertEqual(command[command.index("--model") + 1], "minimax/hailuo-3")
+        self.assertEqual(command[command.index("--duration") + 1], "5")
+        self.assertEqual(command[command.index("--resolution") + 1], "2K")
+        self.assertEqual(command[command.index("--aspect-ratio") + 1], "16:9")
+        self.assertIn("--no-audio", command)
+        self.assertNotIn("secret-key", command)
+        self.assertEqual(
+            popen.call_args.kwargs["env"]["OPENROUTER_API_KEY"], "secret-key"
+        )
+        status = server.action_status()
+        self.assertEqual(status["status"], "succeeded")
+        self.assertIn("status: processing", status["output"])
+        records = [
+            json.loads(line) for line in
+            (self.project / "studio-operations.jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines()
+        ]
+        self.assertEqual(
+            [record["event"] for record in records],
+            ["started", "progress", "progress", "finished"],
+        )
+        server.server_close()
+
+    def test_reference_frame_action_saves_version_and_refreshes(self) -> None:
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token",
+        )
+        frame = self.project / "images" / "versions" / "references" / \
+            "suite" / "frame-20260914T120000Z-123456789abc.png"
+        sidecar = frame.with_suffix(".png.json")
+
+        with mock.patch(
+            "storyboard_review.extract_reference_frame",
+            return_value=(frame, sidecar),
+        ) as extract:
+            server.start_action(
+                "save-reference-frame", reference_id="suite",
+                motion_file="motion-20260914T120000Z.mp4",
+                frame_timestamp=4.625,
+            )
+            self.assertTrue(completed.wait(1))
+
+        extract.assert_called_once_with(
+            project_dir=self.project,
+            reference_id="suite",
+            motion_file="motion-20260914T120000Z.mp4",
+            timestamp=4.625,
+        )
+        self.assertEqual(server.action_status()["status"], "succeeded")
         server.server_close()
 
     def test_studio_action_uses_trusted_video_model_profile(self) -> None:
@@ -847,6 +1083,17 @@ class StoryboardReviewTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 400)
         raised.exception.close()
         run.assert_not_called()
+        records = [
+            json.loads(line) for line in
+            (self.project / "studio-operations.jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines()
+        ]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["event"], "rejected")
+        self.assertEqual(records[0]["operation"], "run-anything")
+        self.assertEqual(records[0]["status"], "failed")
+        self.assertIn("unknown studio action", records[0]["output"])
 
     def test_studio_action_endpoint_rejects_unknown_shot(self) -> None:
         server = StoryboardReviewServer(

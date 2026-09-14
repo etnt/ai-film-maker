@@ -137,6 +137,30 @@ class StoryboardVisualAssetTests(unittest.TestCase):
         )
         self.assertNotIn("Do not morph or detach", payload["prompt"])
 
+    def test_generates_only_the_selected_reference_anchor(self) -> None:
+        prompts = self.base / "Project" / "prompts"
+        prompts.mkdir()
+        (prompts / "one.txt").write_text("Reference one.", encoding="utf-8")
+        (prompts / "two.txt").write_text("Reference two.", encoding="utf-8")
+        storyboard = {"project": {"reference_images": {
+            "one": {
+                "prompt_file": "Project/prompts/one.txt",
+                "output_file": "Project/images/one.png",
+            },
+            "two": {
+                "prompt_file": "Project/prompts/two.txt",
+                "output_file": "Project/images/two.png",
+            },
+        }}}
+
+        with mock.patch.object(run_storyboard, "post_image") as post_image:
+            run_storyboard.generate_reference_anchors(
+                storyboard, "key", self.base, False, reference_id="two"
+            )
+
+        post_image.assert_called_once()
+        self.assertEqual(post_image.call_args.args[3], "ref:two")
+
     def test_video_command_contains_asset_motion_constraints(self) -> None:
         prompt = self.base / "Project" / "prompts" / "video.txt"
         prompt.parent.mkdir()

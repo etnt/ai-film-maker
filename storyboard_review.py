@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
@@ -12,8 +13,10 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import webbrowser
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,6 +26,18 @@ from foley_approval import (
     FoleyApprovalError,
     approve_candidate,
     candidate_duration,
+)
+from reference_library import (
+    ReferenceLibraryError,
+    add_reference,
+    remove_reference,
+)
+from reference_motion import (
+    ReferenceMotionError,
+    extract_reference_frame,
+    new_motion_output,
+    reference_motion_command,
+    resolve_reference_source,
 )
 from storyboard_audio import (
     ACOUSTIC_CONTROL_RANGES,
@@ -45,6 +60,7 @@ from visual_asset_manager import (
 
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_ACTION_OUTPUT = 64 * 1024
+MAX_LOGGED_OUTPUT = 8 * 1024
 STUDIO_ACTION_FLAGS = {
     "validate-audio": "--validate-audio",
     "generate-images": "--images-only",
@@ -74,6 +90,24 @@ VISUAL_ASSET_EDIT_FIELDS = frozenset({
 
 class ReviewRequestError(ValueError):
     pass
+
+
+def _safe_log_value(value: object, field: str = "") -> object:
+    if any(secret in field.lower() for secret in (
+            "api_key", "authorization", "password", "secret", "token")):
+        return "[REDACTED]"
+    if isinstance(value, Mapping):
+        return {
+            str(key): _safe_log_value(item, str(key))
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_safe_log_value(item) for item in value]
+    if isinstance(value, Path):
+        return str(value)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return repr(value)
 
 
 def apply_visual_asset_patch(storyboard: dict, asset_id: str,
@@ -295,8 +329,32 @@ def atomic_write_storyboard(path: Path, storyboard: Mapping[str, Any]) -> None:
         raise
 
 
+def atomic_write_text(path: Path, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".part")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def extract_previous_final_frame(storyboard: Mapping[str, Any], shot_id: str,
-                                 base: Path) -> tuple[Path, Path]:
+                                 base: Path,
+                                 frame_timestamp: float | None = None
+                                 ) -> tuple[Path, Path]:
     shots = storyboard.get("shots", [])
     shot_index = next(
         (index for index, shot in enumerate(shots) if shot.get("id") == shot_id),
@@ -335,16 +393,23 @@ def extract_previous_final_frame(storyboard: Mapping[str, Any], shot_id: str,
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise ReviewRequestError("ffmpeg is required to extract a continuity frame")
+    if frame_timestamp is not None:
+        frame_timestamp = _number(
+            frame_timestamp, "frame_timestamp", 0.0, 86_400.0
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(
         f".{target.stem}.{secrets.token_hex(6)}{target.suffix}"
     )
-    command = [
-        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-        "-sseof", "-1", "-i", str(source),
-        "-map", "0:v:0", "-vf", "reverse", "-frames:v", "1",
-        str(temporary),
-    ]
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+    if frame_timestamp is None:
+        command.extend(("-sseof", "-1", "-i", str(source)))
+    else:
+        command.extend(("-ss", f"{frame_timestamp:.6f}", "-i", str(source)))
+    command.extend(("-map", "0:v:0"))
+    if frame_timestamp is None:
+        command.extend(("-vf", "reverse"))
+    command.extend(("-frames:v", "1", str(temporary)))
     try:
         result = subprocess.run(
             command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -354,6 +419,21 @@ def extract_previous_final_frame(storyboard: Mapping[str, Any], shot_id: str,
             detail = result.stdout.strip() or "FFmpeg produced no image"
             raise ReviewRequestError(f"could not extract final frame: {detail}")
         os.replace(temporary, target)
+        try:
+            source_value = source.relative_to(base.resolve()).as_posix()
+            target_value = target.relative_to(base.resolve()).as_posix()
+        except ValueError as exc:
+            raise ReviewRequestError("continuity asset path is outside the project") from exc
+        atomic_write_storyboard(target.with_suffix(target.suffix + ".json"), {
+            "schema_version": 1,
+            "asset": target_value,
+            "asset_sha256": _sha256(target),
+            "source_video": source_value,
+            "source_video_sha256": _sha256(source),
+            "source_frame_timestamp_seconds": frame_timestamp,
+            "selection": "selected_timestamp" if frame_timestamp is not None else "final_frame",
+            "usage": "AI-video continuity frame; not camera-calibrated geometric ground truth.",
+        })
     finally:
         temporary.unlink(missing_ok=True)
     return source, target
@@ -429,15 +509,85 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         self.api_key = api_key
         self.render_lock = threading.Lock()
         self.action_lock = threading.Lock()
+        self.operation_log_lock = threading.Lock()
+        self.operation_log_path = storyboard_path.parent / "studio-operations.jsonl"
+        self.action_started_at: float | None = None
         self.action_job: dict[str, Any] | None = None
         handler = lambda *args, **kwargs: ReviewRequestHandler(  # noqa: E731
             *args, directory=str(base), **kwargs
         )
         super().__init__(address, handler)
 
+    def log_operation(self, event: str, operation_id: str, operation: str,
+                      status: str, **details: object) -> None:
+        record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event": event,
+            "operation_id": operation_id,
+            "operation": operation,
+            "status": status,
+            **{
+                key: _safe_log_value(value, key)
+                for key, value in details.items() if value is not None
+            },
+        }
+        self.operation_log_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.operation_log_lock:
+            with self.operation_log_path.open("a", encoding="utf-8") as stream:
+                json.dump(record, stream, ensure_ascii=False, separators=(",", ":"))
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+
+    def finish_action(self, job_id: str, action: str, status: str,
+                      output: str) -> None:
+        with self.action_lock:
+            if not self.action_job or self.action_job.get("id") != job_id:
+                return
+            started_at = self.action_started_at
+            duration = time.monotonic() - started_at \
+                if started_at is not None else None
+            self.log_operation(
+                "finished", job_id, action, status,
+                duration_seconds=round(duration, 3)
+                if duration is not None else None,
+                output=output[-MAX_LOGGED_OUTPUT:] if output else "",
+            )
+            self.action_job.update({
+                "action": action, "status": status, "output": output,
+            })
+            self.action_started_at = None
+
+    def run_action_command(self, job_id: str, action: str,
+                           command: list[str], environment: dict[str, str]) \
+            -> tuple[int, str]:
+        process = subprocess.Popen(
+            command, cwd=self.base, env=environment,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1,
+        )
+        output = ""
+        assert process.stdout is not None
+        with process.stdout:
+            for line in process.stdout:
+                output = (output + line)[-MAX_ACTION_OUTPUT:]
+                with self.action_lock:
+                    if self.action_job and self.action_job.get("id") == job_id:
+                        self.action_job["output"] = output
+                self.log_operation(
+                    "progress", job_id, action, "running", output=line.rstrip(),
+                )
+        return process.wait(), output
+
     def action_status(self) -> dict[str, Any]:
         with self.action_lock:
-            return dict(self.action_job or {"status": "idle"})
+            job = dict(self.action_job or {"status": "idle"})
+            if job.get("status") == "running" \
+                    and self.action_started_at is not None:
+                job["elapsed_seconds"] = round(
+                    time.monotonic() - self.action_started_at
+                )
+            return job
 
     def start_action(self, action: str, *, shot_id: str | None = None,
                      sound_id: str | None = None,
@@ -447,12 +597,20 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                      candidate_file: str | None = None,
                      trim_start: object = None, trim_end: object = None,
                      reviewer: str | None = None,
-                     video_model: str | None = None) -> dict[str, Any]:
+                     video_model: str | None = None,
+                     frame_timestamp: object = None,
+                     source_image: str | None = None,
+                     motion_prompt: str | None = None,
+                     motion_file: str | None = None,
+                     reference_prompt: str | None = None,
+                     aspect_ratio: str | None = None) -> dict[str, Any]:
         flag = STUDIO_ACTION_FLAGS.get(action)
         if flag is None and action not in {
             "approve-sound-candidate", "approve-visual-asset-candidate",
             "update-visual-asset",
-            "use-previous-final-frame"}:
+            "use-previous-final-frame", "generate-reference-motion",
+            "save-reference-frame", "create-reference-image",
+            "remove-reference-image"}:
             raise ReviewRequestError(f"unknown studio action: {action}")
         if video_model is not None:
             if action != "render-clips":
@@ -466,6 +624,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         approval: tuple[Path, Path, float, float, str] | None = None
         visual_approval: tuple[str, str, str, Path, str] | None = None
         visual_update: dict | None = None
+        reference_motion: dict[str, Any] | None = None
+        reference_update: dict[str, Any] | None = None
         if shot_id is not None:
             if not isinstance(shot_id, str) or not shot_id:
                 raise ReviewRequestError("shot_id must be a non-empty string")
@@ -498,7 +658,85 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             raise ReviewRequestError(
                 "use-previous-final-frame requires shot_id"
             )
-        if action == "update-visual-asset":
+        if frame_timestamp is not None:
+            if action not in {"use-previous-final-frame", "save-reference-frame"}:
+                raise ReviewRequestError(
+                    "frame_timestamp is invalid for this action"
+                )
+            frame_timestamp = _number(
+                frame_timestamp, "frame_timestamp", 0.0, 86_400.0
+            )
+        if action in {"create-reference-image", "remove-reference-image"}:
+            if not isinstance(reference_id, str) or not reference_id:
+                raise ReviewRequestError(f"{action} requires reference_id")
+            try:
+                storyboard = json.loads(
+                    self.storyboard_path.read_text(encoding="utf-8")
+                )
+                if action == "create-reference-image":
+                    if not self.api_key:
+                        raise ReviewRequestError(
+                            "reference image generation requires an OpenRouter API key"
+                        )
+                    updated, prompt_path = add_reference(
+                        storyboard, reference_id=reference_id,
+                        prompt=reference_prompt, aspect_ratio=aspect_ratio,
+                        base=self.base, project_dir=self.storyboard_path.parent,
+                    )
+                    reference_update = {
+                        "storyboard": updated,
+                        "prompt_path": prompt_path,
+                        "prompt": reference_prompt.strip(),
+                    }
+                else:
+                    if reference_prompt is not None or aspect_ratio is not None:
+                        raise ReviewRequestError(
+                            "reference creation fields require create-reference-image"
+                        )
+                    reference_update = {
+                        "storyboard": remove_reference(storyboard, reference_id),
+                    }
+            except (OSError, json.JSONDecodeError, ReferenceLibraryError) as exc:
+                raise ReviewRequestError(str(exc)) from exc
+        elif action in {"generate-reference-motion", "save-reference-frame"}:
+            if not isinstance(reference_id, str) or not reference_id:
+                raise ReviewRequestError(f"{action} requires reference_id")
+            try:
+                storyboard = storyboard or json.loads(
+                    self.storyboard_path.read_text(encoding="utf-8")
+                )
+                if action == "generate-reference-motion":
+                    if not self.api_key:
+                        raise ReviewRequestError(
+                            "reference motion generation requires an OpenRouter API key"
+                        )
+                    source = resolve_reference_source(
+                        storyboard, reference_id, source_image,
+                        self.base, self.storyboard_path.parent,
+                    )
+                    output = new_motion_output(
+                        self.storyboard_path.parent, reference_id
+                    )
+                    command = reference_motion_command(
+                        python=sys.executable,
+                        generator=Path(__file__).resolve().with_name("generate_video.py"),
+                        source=source, prompt=motion_prompt or "", output=output,
+                    )
+                    reference_motion = {
+                        "command": command, "output": output,
+                    }
+                else:
+                    if frame_timestamp is None or not isinstance(motion_file, str):
+                        raise ReviewRequestError(
+                            "save-reference-frame requires motion_file and frame_timestamp"
+                        )
+                    reference_motion = {
+                        "motion_file": motion_file,
+                        "frame_timestamp": frame_timestamp,
+                    }
+            except (OSError, json.JSONDecodeError, ReferenceMotionError) as exc:
+                raise ReviewRequestError(str(exc)) from exc
+        elif action == "update-visual-asset":
             if not isinstance(asset_id, str) or not asset_id:
                 raise ReviewRequestError("update-visual-asset requires asset_id")
             try:
@@ -609,7 +847,9 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 approval = (candidate, request.target_file, start, end, reviewer.strip())
         elif any(value is not None for value in (
             sound_id, asset_id, reference_id, candidate_file,
-            trim_start, trim_end, reviewer, asset_patch)):
+            trim_start, trim_end, reviewer, asset_patch,
+            source_image, motion_prompt, motion_file,
+            reference_prompt, aspect_ratio)):
             raise ReviewRequestError(
                 "sound candidate fields require a sound candidate action"
             )
@@ -623,18 +863,34 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 "sound_id": sound_id,
                 "asset_id": asset_id,
                 "reference_id": reference_id,
+                "motion_file": motion_file,
                 "candidate_file": candidate_file,
                 "video_model": video_model,
                 "status": "running",
+                "elapsed_seconds": 0,
                 "output": "",
             }
             job = dict(self.action_job)
+            self.action_started_at = time.monotonic()
+        parameters = {
+            "shot_id": shot_id, "sound_id": sound_id, "asset_id": asset_id,
+            "reference_id": reference_id, "candidate_file": candidate_file,
+            "reviewer": reviewer, "video_model": video_model,
+            "frame_timestamp": frame_timestamp, "source_image": source_image,
+            "motion_prompt": motion_prompt, "motion_file": motion_file,
+            "reference_prompt": reference_prompt, "aspect_ratio": aspect_ratio,
+            "asset_patch": asset_patch,
+        }
+        self.log_operation(
+            "started", job["id"], action, "running", parameters=parameters,
+        )
         threading.Thread(
             target=self._run_action,
             args=(
                 job["id"], action, flag, shot_id, sound_id, approval,
                 video_model, asset_id, reference_id, visual_approval,
-                visual_update,
+                visual_update, frame_timestamp, reference_motion,
+                reference_update,
             ),
             daemon=True,
         ).start()
@@ -646,7 +902,92 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     video_model: str | None, asset_id: str | None,
                     reference_id: str | None,
                     visual_approval: tuple[str, str, str, Path, str] | None,
-                    visual_update: dict | None) -> None:
+                    visual_update: dict | None,
+                    frame_timestamp: float | None,
+                    reference_motion: dict[str, Any] | None,
+                    reference_update: dict[str, Any] | None) -> None:
+        if action in {"create-reference-image", "remove-reference-image"}:
+            assert reference_id is not None and reference_update is not None
+            try:
+                with self.render_lock:
+                    updated = reference_update["storyboard"]
+                    if action == "create-reference-image":
+                        atomic_write_text(
+                            reference_update["prompt_path"],
+                            reference_update["prompt"] + "\n",
+                        )
+                    atomic_write_storyboard(self.storyboard_path, updated)
+                if action == "create-reference-image":
+                    environment = dict(os.environ)
+                    assert self.api_key is not None
+                    environment["OPENROUTER_API_KEY"] = self.api_key
+                    command = [
+                        sys.executable,
+                        str(Path(__file__).resolve().with_name("run_storyboard.py")),
+                        "--storyboard", str(self.storyboard_path),
+                        "--base-dir", str(self.base), "--refs-only",
+                        "--reference-id", reference_id,
+                    ]
+                    result = subprocess.run(
+                        command, cwd=self.base, env=environment,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, check=False,
+                    )
+                    output = result.stdout[-MAX_ACTION_OUTPUT:]
+                    status = "succeeded" if result.returncode == 0 else "failed"
+                else:
+                    output = (
+                        f"Reference removed from library: {reference_id}. "
+                        "Canonical image, prompt, versions, and motion candidates were retained."
+                    )
+                    status = "succeeded"
+                with self.render_lock:
+                    current = json.loads(
+                        self.storyboard_path.read_text(encoding="utf-8")
+                    )
+                    self.render_deck(
+                        current, self.base, self.deck_dir, self.selected,
+                        review_token=self.review_token,
+                    )
+            except Exception as exc:
+                output = str(exc)
+                status = "failed"
+            self.finish_action(job_id, action, status, output)
+            return
+        if action in {"generate-reference-motion", "save-reference-frame"}:
+            assert reference_id is not None and reference_motion is not None
+            try:
+                if action == "generate-reference-motion":
+                    environment = dict(os.environ)
+                    assert self.api_key is not None
+                    environment["OPENROUTER_API_KEY"] = self.api_key
+                    returncode, output = self.run_action_command(
+                        job_id, action, reference_motion["command"], environment,
+                    )
+                    status = "succeeded" if returncode == 0 else "failed"
+                else:
+                    frame, sidecar = extract_reference_frame(
+                        project_dir=self.storyboard_path.parent,
+                        reference_id=reference_id,
+                        motion_file=reference_motion["motion_file"],
+                        timestamp=reference_motion["frame_timestamp"],
+                    )
+                    output = f"Reference frame version saved: {frame}\nProvenance: {sidecar}"
+                    status = "succeeded"
+                if status == "succeeded":
+                    with self.render_lock:
+                        storyboard = json.loads(
+                            self.storyboard_path.read_text(encoding="utf-8")
+                        )
+                        self.render_deck(
+                            storyboard, self.base, self.deck_dir, self.selected,
+                            review_token=self.review_token,
+                        )
+            except Exception as exc:
+                output = str(exc)
+                status = "failed"
+            self.finish_action(job_id, action, status, output)
+            return
         if action == "use-previous-final-frame":
             assert shot_id is not None
             try:
@@ -655,7 +996,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                         self.storyboard_path.read_text(encoding="utf-8")
                     )
                     source, target = extract_previous_final_frame(
-                        storyboard, shot_id, self.base
+                        storyboard, shot_id, self.base, frame_timestamp
                     )
                     self.render_deck(
                         storyboard, self.base, self.deck_dir, self.selected,
@@ -666,11 +1007,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             except Exception as exc:
                 output = str(exc)
                 status = "failed"
-            with self.action_lock:
-                if self.action_job and self.action_job.get("id") == job_id:
-                    self.action_job.update({
-                        "action": action, "status": status, "output": output,
-                    })
+            self.finish_action(job_id, action, status, output)
             return
         if action == "approve-sound-candidate":
             assert approval is not None
@@ -698,11 +1035,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             except Exception as exc:
                 output = str(exc)
                 status = "failed"
-            with self.action_lock:
-                if self.action_job and self.action_job.get("id") == job_id:
-                    self.action_job.update({
-                        "action": action, "status": status, "output": output,
-                    })
+            self.finish_action(job_id, action, status, output)
             return
         if action == "approve-visual-asset-candidate":
             assert visual_approval is not None
@@ -730,11 +1063,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             except (VisualAssetManagerError, OSError, ValueError) as exc:
                 output = str(exc)
                 status = "failed"
-            with self.action_lock:
-                if self.action_job and self.action_job.get("id") == job_id:
-                    self.action_job.update({
-                        "action": action, "status": status, "output": output,
-                    })
+            self.finish_action(job_id, action, status, output)
             return
         if action == "update-visual-asset":
             assert visual_update is not None
@@ -750,11 +1079,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             except (OSError, ValueError) as exc:
                 output = str(exc)
                 status = "failed"
-            with self.action_lock:
-                if self.action_job and self.action_job.get("id") == job_id:
-                    self.action_job.update({
-                        "action": action, "status": status, "output": output,
-                    })
+            self.finish_action(job_id, action, status, output)
             return
         assert flag is not None
         command = [
@@ -810,13 +1135,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         except Exception as exc:
             output = str(exc)
             status = "failed"
-        with self.action_lock:
-            if self.action_job and self.action_job.get("id") == job_id:
-                self.action_job.update({
-                    "action": action,
-                    "status": status,
-                    "output": output,
-                })
+        self.finish_action(job_id, action, status, output)
 
 
 class ReviewRequestHandler(SimpleHTTPRequestHandler):
@@ -861,6 +1180,7 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/actions":
             if not self._authorized():
                 return
+            payload: object = None
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
@@ -877,8 +1197,10 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                         or not {"action"} <= set(payload) <= {
                             "action", "shot_id", "sound_id", "candidate_file",
                             "trim_start", "trim_end", "reviewer", "video_model",
-                            "asset_id", "reference_id"
-                            , "asset_patch"
+                            "asset_id", "reference_id", "asset_patch",
+                            "frame_timestamp", "source_image",
+                            "motion_prompt", "motion_file", "reference_prompt",
+                            "aspect_ratio"
                         } \
                         or not isinstance(payload["action"], str) \
                         or ("shot_id" in payload
@@ -896,7 +1218,17 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                         or ("reviewer" in payload
                             and not isinstance(payload["reviewer"], str)) \
                         or ("video_model" in payload
-                            and not isinstance(payload["video_model"], str)):
+                            and not isinstance(payload["video_model"], str)) \
+                        or ("source_image" in payload
+                            and not isinstance(payload["source_image"], str)) \
+                        or ("motion_prompt" in payload
+                            and not isinstance(payload["motion_prompt"], str)) \
+                        or ("motion_file" in payload
+                            and not isinstance(payload["motion_file"], str)) \
+                        or ("reference_prompt" in payload
+                            and not isinstance(payload["reference_prompt"], str)) \
+                        or ("aspect_ratio" in payload
+                            and not isinstance(payload["aspect_ratio"], str)):
                     raise ReviewRequestError(
                         "request must contain a string action and optional "
                         "shot_id and sound_id"
@@ -913,9 +1245,21 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                     trim_end=payload.get("trim_end"),
                     reviewer=payload.get("reviewer"),
                     video_model=payload.get("video_model"),
+                    frame_timestamp=payload.get("frame_timestamp"),
+                    source_image=payload.get("source_image"),
+                    motion_prompt=payload.get("motion_prompt"),
+                    motion_file=payload.get("motion_file"),
+                    reference_prompt=payload.get("reference_prompt"),
+                    aspect_ratio=payload.get("aspect_ratio"),
                 )
                 self._json(HTTPStatus.ACCEPTED, job)
             except (ReviewRequestError, json.JSONDecodeError) as exc:
+                operation = payload.get("action", "unknown-action") \
+                    if isinstance(payload, Mapping) else "unknown-action"
+                self.server.log_operation(
+                    "rejected", secrets.token_urlsafe(8), str(operation),
+                    "failed", parameters=payload, output=str(exc),
+                )
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
         prefix = "/api/shots/"
@@ -932,8 +1276,16 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
             self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "invalid request size"})
             return
         shot_id = urllib.parse.unquote(parsed.path[len(prefix):-len("/remix")]).strip("/")
+        operation_id: str | None = None
+        started_at: float | None = None
         try:
             payload = json.loads(self.rfile.read(length))
+            operation_id = secrets.token_urlsafe(8)
+            started_at = time.monotonic()
+            self.server.log_operation(
+                "started", operation_id, "remix-shot", "running",
+                parameters={"shot_id": shot_id, "patch": payload},
+            )
             with self.server.render_lock:
                 storyboard = json.loads(
                     self.server.storyboard_path.read_text(encoding="utf-8")
@@ -957,6 +1309,16 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                     review_token=self.server.review_token,
                 )
             relative_final = final.output_path.relative_to(self.server.base).as_posix()
+            duration = time.monotonic() - started_at
+            self.server.log_operation(
+                "finished", operation_id, "remix-shot", "succeeded",
+                duration_seconds=round(duration, 3),
+                result={
+                    "shot_id": shot_id,
+                    "mix": mix.output_path.relative_to(self.server.base).as_posix(),
+                    "final": relative_final,
+                },
+            )
             self._json(HTTPStatus.OK, {
                 "status": "rendered",
                 "mix": mix.output_path.relative_to(self.server.base).as_posix(),
@@ -964,8 +1326,26 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
             })
         except (ReviewRequestError, StoryboardAudioError, OSError, ValueError,
                 json.JSONDecodeError) as exc:
+            if operation_id is not None:
+                duration = time.monotonic() - started_at \
+                    if started_at is not None else None
+                self.server.log_operation(
+                    "finished", operation_id, "remix-shot", "failed",
+                    duration_seconds=round(duration, 3)
+                    if duration is not None else None,
+                    output=str(exc)[-MAX_LOGGED_OUTPUT:],
+                )
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except Exception as exc:
+            if operation_id is not None:
+                duration = time.monotonic() - started_at \
+                    if started_at is not None else None
+                self.server.log_operation(
+                    "finished", operation_id, "remix-shot", "failed",
+                    duration_seconds=round(duration, 3)
+                    if duration is not None else None,
+                    output=str(exc)[-MAX_LOGGED_OUTPUT:],
+                )
             self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
 
