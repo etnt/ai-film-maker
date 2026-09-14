@@ -300,6 +300,7 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         run_storyboard.create_deck(self.storyboard, self.base.resolve(), deck, None)
         page = (deck / "shot-01.html").read_text(encoding="utf-8")
         studio = (deck / "index.html").read_text(encoding="utf-8")
+        shot_floor = (deck / "shots.html").read_text(encoding="utf-8")
 
         self.assertIn("Production studio", studio)
         self.assertIn("Production path", studio)
@@ -307,7 +308,13 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn("Produce dialogue", studio)
         self.assertIn("Build the soundtrack", studio)
         self.assertIn("Fine-tune and finish", studio)
-        self.assertIn('href="shot-01.html"', studio)
+        self.assertNotIn('href="shot-01.html"', studio)
+        self.assertNotIn("Shot floor</h2>", studio)
+        self.assertIn('href="shots.html">Shot Floor</a>', studio)
+        self.assertIn('href="shots.html" aria-current="page">Shot Floor</a>', shot_floor)
+        self.assertIn('href="shot-01.html"', shot_floor)
+        self.assertIn("Shot floor</h2>", shot_floor)
+        self.assertNotIn("Production path</h2>", shot_floor)
         self.assertIn("1 of 1 start frames ready", studio)
         self.assertIn("1 of 1 dialogue lines ready", studio)
         self.assertIn("1 of 1 shot mixes ready", studio)
@@ -454,11 +461,13 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         run_storyboard.create_deck(self.storyboard, self.base.resolve(), deck, None)
 
         studio = (deck / "index.html").read_text(encoding="utf-8")
+        shot_floor = (deck / "shots.html").read_text(encoding="utf-8")
         shot_page = (deck / "shot-01.html").read_text(encoding="utf-8")
         self.assertIn("Studio Test", studio)
         self.assertIn("A storyboard enters production.", studio)
         self.assertIn("0 of 1 start frames ready", studio)
-        self.assertIn("Start frame pending", studio)
+        self.assertNotIn("Start frame pending", studio)
+        self.assertIn("Start frame pending", shot_floor)
         self.assertIn("Start frame pending", shot_page)
 
     def test_review_shot_offers_only_missing_asset_actions(self) -> None:
@@ -565,7 +574,12 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertNotIn('data-action="generate-reference-motion"', studio_page)
         self.assertNotIn('class="reference-source-preview"', studio_page)
         self.assertIn('href="references.html"', studio_page)
+        self.assertIn('aria-label="Studio navigation"', studio_page)
+        self.assertIn('href="index.html" aria-current="page">Production Path</a>', studio_page)
+        self.assertIn('href="shots.html">Shot Floor</a>', studio_page)
+        self.assertIn('href="bom.html">BOM</a>', studio_page)
         self.assertIn("Reference gallery", reference_page)
+        self.assertIn('href="references.html" aria-current="page">Reference Library</a>', reference_page)
         self.assertIn('data-action="generate-reference-motion"', reference_page)
         self.assertIn('data-action="save-reference-frame"', reference_page)
         self.assertIn("trucks substantially farther to the right", reference_page)
@@ -704,14 +718,18 @@ Pricing verified 2026-09-10.
         deck = self.project / "deck"
         run_storyboard.create_deck(self.storyboard, self.base.resolve(), deck, None)
         studio = (deck / "index.html").read_text(encoding="utf-8")
+        bom = (deck / "bom.html").read_text(encoding="utf-8")
 
-        self.assertIn("Budget desk", studio)
-        self.assertIn("≈ $12.34", studio)
-        self.assertIn("≈ $4.56", studio)
-        self.assertIn("≈ 30 min", studio)
-        self.assertIn("$1.25 across 1 recorded clip", studio)
-        self.assertIn("Pricing verified 2026-09-10", studio)
-        self.assertIn('href="../bom.md"', studio)
+        self.assertNotIn("Budget desk", studio)
+        self.assertIn('href="bom.html">BOM</a>', studio)
+        self.assertIn("Budget desk", bom)
+        self.assertIn("≈ $12.34", bom)
+        self.assertIn("≈ $4.56", bom)
+        self.assertIn("≈ 30 min", bom)
+        self.assertIn("$1.25 across 1 recorded clip", bom)
+        self.assertIn("Pricing verified 2026-09-10", bom)
+        self.assertIn('href="../bom.md"', bom)
+        self.assertIn('href="bom.html" aria-current="page">BOM</a>', bom)
 
     def test_studio_prefers_machine_readable_bom(self) -> None:
         self.storyboard["shots"][0]["title"] = "First shot"
@@ -747,7 +765,43 @@ Pricing verified 2020-01-01.
                             "max_minutes": 30,
                             "typical_minutes": 30,
                         },
+                        "concurrent_time": {
+                            "jobs": 3,
+                            "min_minutes": 12,
+                            "max_minutes": 25,
+                        },
                     },
+                    "project": {
+                        "shot_count": 1,
+                        "video_duration_seconds": 8,
+                        "reference_anchor_count": 2,
+                    },
+                    "models": {
+                        "start_images": {
+                            "id": "openai/gpt-image-2",
+                            "quality": "medium",
+                            "estimated_unit_cost_usd": 0.033,
+                        },
+                        "video": {
+                            "id": "minimax/hailuo-3",
+                            "resolution": "2K",
+                            "duration_cost_usd_per_second": 0.13,
+                        },
+                    },
+                    "line_items": [{
+                        "shot_id": "shot-01",
+                        "title": "First shot",
+                        "duration_seconds": 8,
+                        "image_cost_usd": 0.033,
+                        "video_cost_usd": {"2K": 1.08},
+                    }],
+                    "totals": {
+                        "shot_images_cost_usd": 0.03,
+                        "reference_anchors_cost_usd": 0.07,
+                        "images_cost_usd": 0.10,
+                        "video_cost_usd": {"2K": 1.08},
+                    },
+                    "exclusions": ["final edit", "dedicated music track"],
                 }
             ),
             encoding="utf-8",
@@ -756,13 +810,25 @@ Pricing verified 2020-01-01.
         deck = self.project / "deck"
         run_storyboard.create_deck(self.storyboard, self.base.resolve(), deck, None)
         studio = (deck / "index.html").read_text(encoding="utf-8")
+        bom = (deck / "bom.html").read_text(encoding="utf-8")
 
-        self.assertIn("≈ $12.34", studio)
-        self.assertIn("≈ $4.56", studio)
-        self.assertIn("≈ 30–30 min (typ. ~30 min)", studio)
-        self.assertIn("Pricing verified 2026-09-10", studio)
-        self.assertNotIn("$99.99", studio)
-        self.assertIn('href="../bom.md"', studio)
+        self.assertNotIn("Budget desk", studio)
+        self.assertIn("≈ $12.34", bom)
+        self.assertIn("≈ $4.56", bom)
+        self.assertIn("≈ 30–30 min (typ. ~30 min)", bom)
+        self.assertIn("Pricing verified 2026-09-10", bom)
+        self.assertNotIn("$99.99", bom)
+        self.assertIn('href="../bom.md"', bom)
+        self.assertIn("Project inventory", bom)
+        self.assertIn("Models and pricing", bom)
+        self.assertIn("openai/gpt-image-2", bom)
+        self.assertIn("Line items", bom)
+        self.assertIn('href="shot-01.html"', bom)
+        self.assertIn("Cost totals", bom)
+        self.assertIn("Concurrent production", bom)
+        self.assertIn("3 jobs at a time", bom)
+        self.assertIn("Scope exclusions", bom)
+        self.assertIn("dedicated music track", bom)
 
 
 if __name__ == "__main__":

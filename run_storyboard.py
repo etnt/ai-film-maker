@@ -740,6 +740,23 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
     )
 
 
+def _studio_navigation(active: str) -> str:
+    def link(label: str, href: str, name: str) -> str:
+        current = ' aria-current="page"' if active == name else ""
+        return f'<a href="{href}"{current}>{label}</a>'
+
+    return (
+        '<nav class="studio-nav" aria-label="Studio navigation">'
+        '<div class="studio-nav-inner"><a class="studio-home" href="index.html">Studio</a>'
+        '<div class="studio-nav-links">'
+        f'{link("Production Path", "index.html", "production")}'
+        f'{link("Shot Floor", "shots.html", "shots")}'
+        f'{link("Reference Library", "references.html", "references")}'
+        f'{link("BOM", "bom.html", "bom")}'
+        '</div></div></nav>'
+    )
+
+
 def _studio_bom_panel(storyboard: dict, base: Path, deck_dir: Path) -> str:
     bom_path = deck_dir.parent / "bom.md"
     bom_data_path = deck_dir.parent / "bom.json"
@@ -837,6 +854,166 @@ def _studio_bom_panel(storyboard: dict, base: Path, deck_dir: Path) -> str:
         'Estimates include the BOM retake allowance; recorded spend uses available '
         '<code>usage.cost</code> sidecars and may be incomplete.</p></section>'
     )
+
+
+def _studio_bom_details(deck_dir: Path) -> str:
+    try:
+        data = json.loads((deck_dir.parent / "bom.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        return ""
+
+    def text(value: object) -> str:
+        return html.escape(str(value))
+
+    def money(value: object) -> str:
+        return f"${value:.2f}" if isinstance(value, (int, float)) else "Not specified"
+
+    sections = []
+    project = data.get("project")
+    if isinstance(project, dict):
+        stats = (
+            ("Shots", project.get("shot_count")),
+            ("Screen time", f'{project.get("video_duration_seconds")} s'),
+            ("Reference anchors", project.get("reference_anchor_count")),
+        )
+        sections.append(
+            '<section class="bom-section"><div class="section-head"><div>'
+            '<div class="eyebrow">Production scope</div><h2>Project inventory</h2>'
+            '</div></div><div class="detail-grid">' + "".join(
+                f'<div><span>{label}</span><strong>{text(value)}</strong></div>'
+                for label, value in stats if value is not None
+            ) + '</div></section>'
+        )
+
+    models = data.get("models")
+    if isinstance(models, dict):
+        cards = []
+        for role, model in models.items():
+            if not isinstance(model, dict):
+                continue
+            facts = []
+            for key in ("quality", "resolution", "aspect_ratio", "audio"):
+                if key in model:
+                    facts.append(f'{key.replace("_", " ").title()}: {text(model[key])}')
+            if "estimated_unit_cost_usd" in model:
+                facts.append(f'Estimated unit cost: {money(model["estimated_unit_cost_usd"])}')
+            if "duration_cost_usd_per_second" in model:
+                facts.append(f'Runtime: {money(model["duration_cost_usd_per_second"])} / second')
+            if "first_frame_cost_usd" in model:
+                facts.append(f'First frame: {money(model["first_frame_cost_usd"])}')
+            note = model.get("pricing_note")
+            cards.append(
+                '<article class="model-card">'
+                f'<span>{text(role.replace("_", " "))}</span><h3>{text(model.get("id", "Not specified"))}</h3>'
+                f'<p>{"<br>".join(facts)}</p>'
+                f'{f"<small>{text(note)}</small>" if note else ""}</article>'
+            )
+        if cards:
+            sections.append(
+                '<section class="bom-section"><div class="section-head"><div>'
+                '<div class="eyebrow">Generation setup</div><h2>Models and pricing</h2>'
+                f'</div></div><div class="model-grid">{"".join(cards)}</div></section>'
+            )
+
+    line_items = data.get("line_items")
+    if isinstance(line_items, list) and line_items:
+        rows = []
+        for item in line_items:
+            if not isinstance(item, dict):
+                continue
+            video_costs = item.get("video_cost_usd", {})
+            video_cost = next(iter(video_costs.values()), None) if isinstance(video_costs, dict) else None
+            rows.append(
+                '<tr>'
+                f'<td><a href="{urllib.parse.quote(str(item.get("shot_id", "")))}.html">{text(item.get("shot_id", ""))}</a></td>'
+                f'<td>{text(item.get("title", ""))}</td>'
+                f'<td>{text(item.get("duration_seconds", ""))} s</td>'
+                f'<td>{money(item.get("image_cost_usd"))}</td><td>{money(video_cost)}</td>'
+                '</tr>'
+            )
+        sections.append(
+            '<section class="bom-section"><div class="section-head"><div>'
+            '<div class="eyebrow">Per-shot estimate</div><h2>Line items</h2></div></div>'
+            '<div class="table-scroll"><table><thead><tr><th>Shot</th><th>Title</th>'
+            f'<th>Duration</th><th>Image</th><th>Video</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div></section>'
+        )
+
+    totals = data.get("totals")
+    if isinstance(totals, dict):
+        video_totals = totals.get("video_cost_usd", {})
+        video_total = next(iter(video_totals.values()), None) if isinstance(video_totals, dict) else None
+        values = (
+            ("Shot images", totals.get("shot_images_cost_usd")),
+            ("Reference anchors", totals.get("reference_anchors_cost_usd")),
+            ("All images", totals.get("images_cost_usd")),
+            ("Video", video_total),
+        )
+        sections.append(
+            '<section class="bom-section"><div class="section-head"><div>'
+            '<div class="eyebrow">Base generation</div><h2>Cost totals</h2></div></div>'
+            '<div class="detail-grid">' + "".join(
+                f'<div><span>{label}</span><strong>{money(value)}</strong></div>'
+                for label, value in values
+            ) + '</div></section>'
+        )
+
+    estimates = data.get("estimates")
+    concurrent = estimates.get("concurrent_time") if isinstance(estimates, dict) else None
+    if isinstance(concurrent, dict):
+        sections.append(
+            '<section class="bom-section"><div class="section-head"><div>'
+            '<div class="eyebrow">Parallel execution</div><h2>Concurrent production</h2></div></div>'
+            f'<p class="prose">Running {text(concurrent.get("jobs", "multiple"))} jobs at a time '
+            f'is estimated at {text(concurrent.get("min_minutes", "?"))}–'
+            f'{text(concurrent.get("max_minutes", "?"))} minutes.</p></section>'
+        )
+
+    exclusions = data.get("exclusions")
+    if isinstance(exclusions, list) and exclusions:
+        sections.append(
+            '<section class="bom-section"><div class="section-head"><div>'
+            '<div class="eyebrow">Not included</div><h2>Scope exclusions</h2></div></div><ul class="exclusions">'
+            + "".join(f'<li>{text(item)}</li>' for item in exclusions) + '</ul></section>'
+        )
+    return "".join(sections)
+
+
+def create_studio_bom_page(storyboard: dict, base: Path, deck_dir: Path) -> Path:
+    project = storyboard.get("project", {})
+    title = html.escape(str(project.get("title", "Storyboard")))
+    panel = _studio_bom_panel(storyboard, base, deck_dir)
+    details = _studio_bom_details(deck_dir)
+    if not panel:
+        panel = (
+            '<section class="empty"><h2>No BOM available</h2>'
+            '<p>Add <code>bom.md</code> or <code>bom.json</code> to the project, '
+            'then regenerate the Studio deck.</p></section>'
+        )
+    page = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BOM / {title}</title>
+<style>
+:root {{ color-scheme:dark; --ink:#e8f1ff; --dim:#84a8c3; --line:#244664; --cyan:#61d0e6; }}
+* {{ box-sizing:border-box; }} body {{ margin:0; min-height:100vh; color:var(--ink); background:#061426; background-image:linear-gradient(135deg,#0b2744 0%,#061426 58%,#020914 100%); font:15px/1.5 "Avenir Next",Avenir,sans-serif; }}
+a {{ color:inherit; }} .studio-nav {{ position:sticky; top:0; z-index:20; border-bottom:1px solid var(--line); background:#04111ef2; backdrop-filter:blur(12px); }}
+.studio-nav-inner {{ display:flex; width:min(1240px,calc(100% - 40px)); min-height:54px; margin:auto; align-items:stretch; justify-content:space-between; gap:28px; }}
+.studio-home,.studio-nav-links a {{ display:flex; align-items:center; color:var(--ink); font-size:.74rem; font-weight:800; text-decoration:none; text-transform:uppercase; }} .studio-home {{ color:var(--cyan); }}
+.studio-nav-links {{ display:flex; align-items:stretch; gap:28px; }} .studio-nav-links a {{ border-bottom:2px solid transparent; }} .studio-nav-links a:hover,.studio-nav-links a:focus-visible,.studio-nav-links a[aria-current="page"] {{ color:var(--cyan); border-bottom-color:var(--cyan); }}
+header,main,footer {{ width:min(1240px,calc(100% - 40px)); margin:auto; }} header {{ padding:42px 0 24px; border-bottom:1px solid var(--line); }} .eyebrow {{ color:var(--cyan); font-size:.72rem; font-weight:800; text-transform:uppercase; }} h1,h2 {{ font-family:Georgia,serif; font-weight:600; }} h1 {{ margin:4px 0; font-size:clamp(2rem,5vw,4.4rem); }} main {{ padding:34px 0 64px; }}
+.budget-desk {{ padding:24px 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }} .section-head {{ display:flex; align-items:center; justify-content:space-between; gap:24px; margin-bottom:18px; }} .section-head h2 {{ margin:4px 0; }}
+.document-link {{ color:var(--cyan); font-size:.76rem; font-weight:800; text-decoration:none; text-transform:uppercase; }} .budget-grid {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-top:1px solid var(--line); border-left:1px solid var(--line); }}
+.budget-grid>div {{ min-height:116px; padding:20px; border-right:1px solid var(--line); border-bottom:1px solid var(--line); background:#081d31; }} .budget-grid span {{ display:block; color:var(--dim); font-size:.7rem; text-transform:uppercase; }} .budget-grid strong {{ display:block; margin-top:13px; font:600 1.25rem/1.25 Georgia,serif; }}
+.budget-note,.empty p {{ color:var(--dim); }} .budget-note {{ margin:13px 0 0; font-size:.72rem; }} .budget-note code {{ display:inline; }} .empty {{ padding:28px; border:1px solid var(--line); background:#081d31; }} footer {{ padding:22px 0 34px; color:var(--dim); border-top:1px solid var(--line); font-size:.76rem; }}
+.bom-section {{ margin-top:48px; }} .detail-grid,.model-grid {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-top:1px solid var(--line); border-left:1px solid var(--line); }} .detail-grid>div,.model-card {{ min-width:0; padding:20px; border-right:1px solid var(--line); border-bottom:1px solid var(--line); background:#081d31; }} .detail-grid span,.model-card>span {{ display:block; color:var(--dim); font-size:.7rem; text-transform:uppercase; }} .detail-grid strong {{ display:block; margin-top:10px; font:600 1.2rem Georgia,serif; }} .model-card h3 {{ margin:8px 0; overflow-wrap:anywhere; font:600 1rem Georgia,serif; }} .model-card p,.model-card small,.prose,.exclusions {{ color:var(--dim); }} .model-card p {{ margin:0 0 8px; }} .table-scroll {{ overflow-x:auto; }} table {{ width:100%; border-collapse:collapse; background:#081d31; }} th,td {{ padding:12px 14px; border:1px solid var(--line); text-align:left; white-space:nowrap; }} th {{ color:var(--cyan); font-size:.7rem; text-transform:uppercase; }} td:nth-child(2) {{ width:100%; white-space:normal; }} td a {{ color:var(--cyan); text-decoration:none; }} .exclusions {{ display:grid; gap:8px; padding-left:20px; }}
+@media(max-width:760px) {{ .budget-grid {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} .studio-nav-inner {{ width:min(100% - 24px,1240px); gap:18px; overflow-x:auto; }} .studio-nav-links {{ gap:20px; }} .studio-home,.studio-nav-links a {{ flex:0 0 auto; }} }}
+@media(max-width:900px) {{ .detail-grid,.model-grid {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }} @media(max-width:480px) {{ header,main,footer {{ width:min(100% - 24px,1240px); }} .budget-grid,.detail-grid,.model-grid {{ grid-template-columns:1fr; }} .section-head {{ align-items:start; flex-direction:column; }} }}
+</style></head><body>{_studio_navigation("bom")}<header><div class="eyebrow">Production studio / Planning &amp; spend</div><h1>Bill of materials</h1></header><main>{panel}{details}</main><footer>Generated from the project BOM and recorded generation sidecars.</footer></body></html>"""
+    output = deck_dir / "bom.html"
+    output.write_text(page, encoding="utf-8")
+    log(f"BOM page saved: {output}")
+    return output
 
 
 def _asset_reference_states(asset: dict, reference_images: dict,
@@ -1405,6 +1582,7 @@ monitorStudioJobs();
 <style>
 :root {{ --ink:#edf6ff; --dim:#8eabc0; --line:#21415a; --cyan:#67d4e8; --danger:#ff9a92; }}
 * {{ box-sizing:border-box; }} body {{ margin:0; color:var(--ink); background:#04111e; font:15px/1.5 Avenir Next, Avenir, sans-serif; }}
+.studio-nav {{ position:sticky; top:0; z-index:20; border-bottom:1px solid var(--line); background:#04111ef2; backdrop-filter:blur(12px); }} .studio-nav-inner {{ display:flex; width:min(100% - 40px,1240px); min-height:54px; margin:auto; align-items:stretch; justify-content:space-between; gap:28px; }} .studio-home,.studio-nav-links a {{ display:flex; align-items:center; color:var(--ink); font-size:.74rem; font-weight:800; text-decoration:none; text-transform:uppercase; }} .studio-home {{ color:var(--cyan); }} .studio-nav-links {{ display:flex; align-items:stretch; gap:28px; }} .studio-nav-links a {{ border-bottom:2px solid transparent; }} .studio-nav-links a:hover,.studio-nav-links a:focus-visible,.studio-nav-links a[aria-current="page"] {{ color:var(--cyan); border-bottom-color:var(--cyan); }}
 header, main, footer {{ width:min(100% - 40px, 1240px); margin:auto; }} header {{ display:flex; justify-content:space-between; align-items:end; gap:24px; padding:42px 0 24px; border-bottom:1px solid var(--line); }}
 .eyebrow,.reference-id,label {{ color:var(--cyan); font-size:.72rem; font-weight:800; text-transform:uppercase; }} h1,h2 {{ margin:4px 0; font-family:Georgia,serif; font-weight:600; }} h1 {{ font-size:clamp(2rem,5vw,4.4rem); }} a {{ color:var(--cyan); text-decoration:none; }} main {{ display:grid; gap:34px; padding:34px 0; }}
 .create-panel {{ display:grid; grid-template-columns:minmax(220px,.55fr) minmax(0,1.45fr); gap:28px; padding:24px; border:1px solid var(--line); background:#081d31; }} form {{ display:grid; grid-template-columns:1fr 160px; gap:14px; }} label {{ display:grid; gap:6px; }} label.wide {{ grid-column:1/-1; }} input,select,textarea {{ width:100%; min-height:42px; padding:9px 10px; color:var(--ink); background:#04111e; border:1px solid #315b7c; font:inherit; }} textarea {{ min-height:130px; resize:vertical; }}
@@ -1412,8 +1590,8 @@ button {{ justify-self:start; min-height:40px; padding:9px 14px; color:#04111e; 
 .library-grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border-top:1px solid var(--line); border-left:1px solid var(--line); }} .reference-item {{ display:grid; grid-template-columns:180px minmax(0,1fr); min-width:0; border-right:1px solid var(--line); border-bottom:1px solid var(--line); background:#071a2c; }} .preview,.missing {{ aspect-ratio:1; background:#020914; }} .preview img {{ width:100%; height:100%; object-fit:cover; }} .missing {{ display:grid; place-items:center; color:var(--dim); }} .copy {{ display:grid; align-content:start; gap:8px; padding:20px; min-width:0; }} .copy p {{ margin:0; color:var(--dim); overflow-wrap:anywhere; }} .state {{ font-size:.74rem; }}
 .reference-gallery {{ margin-top:16px; }} .section-head {{ display:flex; align-items:end; justify-content:space-between; gap:24px; margin-bottom:18px; }} .section-head p {{ max-width:620px; margin:0; color:var(--dim); }} .reference-list {{ border-top:1px solid var(--line); }} .reference-row {{ display:grid; grid-template-columns:minmax(220px,.7fr) minmax(320px,1fr); gap:20px 28px; padding:24px 0; border-bottom:1px solid var(--line); }} .reference-canonical {{ display:grid; gap:10px; align-content:start; }} .reference-canonical img,.reference-missing {{ width:100%; aspect-ratio:16/9; object-fit:contain; border:1px solid #315b7c; background:#020914; }} .reference-missing {{ display:grid; place-items:center; color:var(--dim); }} .reference-canonical>div {{ display:flex; justify-content:space-between; gap:12px; }} .reference-canonical span {{ color:var(--dim); font-size:.72rem; text-transform:uppercase; }} .reference-motion-manager {{ display:grid; gap:12px; align-content:start; }} .reference-motion-fields {{ display:grid; grid-template-columns:1fr 1fr; gap:10px; }} .reference-motion-fields label {{ display:grid; gap:5px; color:var(--dim); font-size:.7rem; text-transform:uppercase; }} .reference-motion-fields .wide {{ grid-column:1/-1; }} .reference-motion-fields select,.reference-motion-fields textarea {{ width:100%; min-height:38px; padding:8px; color:var(--ink); border:1px solid #315b7c; background:#04111e; font:inherit; }} .reference-motion-fields textarea {{ min-height:112px; resize:vertical; line-height:1.45; }} .reference-motion-clips {{ grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; }} .reference-motion-clip {{ min-width:0; border-top:1px solid #18364e; padding-top:14px; }} .reference-motion-clip video {{ width:100%; aspect-ratio:16/9; background:#020914; }} .reference-motion-scrubber {{ display:grid; grid-template-columns:minmax(120px,1fr) 76px auto; gap:10px; align-items:center; margin-top:9px; }} .reference-motion-scrubber input {{ width:100%; accent-color:var(--cyan); }} .reference-motion-scrubber output {{ color:#bfd4e5; font:.72rem SFMono-Regular,Consolas,monospace; text-align:right; }} .reference-version-strip {{ grid-column:1/-1; display:flex; gap:8px; overflow-x:auto; }} .reference-version-strip img {{ width:112px; aspect-ratio:16/9; object-fit:cover; border:1px solid #315b7c; }}
 .action-panel {{ position:sticky; top:12px; z-index:10; display:grid; gap:8px; padding:18px; border:1px solid #315b7c; border-left:3px solid var(--cyan); box-shadow:0 10px 28px #020914cc; background:#081d31; }} .action-panel.failed {{ border-color:#8b4549; border-left-color:var(--danger); }} .action-panel.failed strong {{ color:var(--danger); }} pre {{ max-height:180px; overflow:auto; white-space:pre-wrap; color:var(--dim); }} footer {{ padding:22px 0 36px; border-top:1px solid var(--line); color:var(--dim); }}
-@media(max-width:800px) {{ header,.create-panel,.reference-row {{ grid-template-columns:1fr; align-items:start; }} header {{ flex-direction:column; }} .library-grid {{ grid-template-columns:1fr; }} }} @media(max-width:520px) {{ header,main,footer {{ width:min(100% - 24px,1240px); }} form,.reference-item,.reference-motion-clips,.reference-motion-fields {{ grid-template-columns:1fr; }} .reference-motion-fields .wide {{ grid-column:auto; }} .reference-motion-scrubber {{ grid-template-columns:1fr auto; }} .reference-frame-save {{ grid-column:1/-1; }} .preview {{ aspect-ratio:16/9; }} .section-head {{ align-items:start; flex-direction:column; }} }}
-</style></head><body><header><div><div class="eyebrow">Studio / Reference management</div><h1>Reference library</h1></div><div><a href="index.html">Back to Studio</a> / <a href="../studio-operations.jsonl">Operation log</a></div></header>
+@media(max-width:800px) {{ header,.create-panel,.reference-row {{ grid-template-columns:1fr; align-items:start; }} header {{ flex-direction:column; }} .library-grid {{ grid-template-columns:1fr; }} }} @media(max-width:520px) {{ .studio-nav-inner {{ width:min(100% - 24px,1240px); gap:18px; overflow-x:auto; }} .studio-nav-links {{ gap:20px; }} .studio-home,.studio-nav-links a {{ flex:0 0 auto; }} header,main,footer {{ width:min(100% - 24px,1240px); }} form,.reference-item,.reference-motion-clips,.reference-motion-fields {{ grid-template-columns:1fr; }} .reference-motion-fields .wide {{ grid-column:auto; }} .reference-motion-scrubber {{ grid-template-columns:1fr auto; }} .reference-frame-save {{ grid-column:1/-1; }} .preview {{ aspect-ratio:16/9; }} .section-head {{ align-items:start; flex-direction:column; }} }}
+</style></head><body>{_studio_navigation("references")}<header><div><div class="eyebrow">Studio / Reference management</div><h1>Reference library</h1></div><div><a href="../studio-operations.jsonl">Operation log</a></div></header>
 <main>{controls}<aside class="action-panel" aria-live="polite"><strong id="action-status">Checking Studio action status...</strong><pre id="action-output" hidden></pre></aside><section><div class="eyebrow">Canonical anchors</div><h2>Current references</h2><div class="library-grid">{''.join(rows)}</div></section>{explorer}</main>
 <footer>Removing a definition never deletes its prompt, canonical image, versions, or motion candidates.</footer>{script}</body></html>"""
         output = deck_dir / "references.html"
@@ -1424,7 +1602,8 @@ button {{ justify-self:start; min-height:40px; padding:9px 14px; color:#04111e; 
 
 def create_studio_index(storyboard: dict, base: Path, deck_dir: Path,
                         shots: list[dict],
-                        review_token: str | None = None) -> Path:
+                        review_token: str | None = None,
+                        page_name: str = "production") -> Path:
     project = storyboard.get("project", {})
     title = str(project.get("title", "Untitled storyboard"))
     logline = str(project.get("logline", ""))
@@ -1532,7 +1711,6 @@ def create_studio_index(storyboard: dict, base: Path, deck_dir: Path,
         storyboard_link = (
             f'<a href="{deck_asset_url(base / storyboard_doc, deck_dir)}">Storyboard document</a>'
         )
-    bom_panel = _studio_bom_panel(storyboard, base, deck_dir)
     visual_asset_panel = _studio_visual_asset_panel(
         project, shots, base, deck_dir, review_token
     )
@@ -1690,17 +1868,38 @@ document.querySelectorAll('.reference-motion-clip').forEach((clip) => {{
 }});
 fetchStatus().catch((error) => {{ actionStatus.textContent = error.message; }});
 </script>"""
+    shot_floor = page_name == "shots"
+    main_content = (
+        '<section aria-labelledby="shots-title"><div class="section-head">'
+        '<h2 id="shots-title">Shot floor</h2><p>Open any shot to inspect its frame, '
+        'prompt, dialogue, sound layers, lip sync, and final render.</p></div>'
+        f'<div class="shots">{"".join(shot_cards)}</div></section>'
+        if shot_floor else
+        '<section aria-labelledby="workflow-title"><div class="section-head">'
+        '<h2 id="workflow-title">Production path</h2><p>Move from the approved storyboard '
+        'through picture, performance, sound, and final shot review. Each stage reflects '
+        'files currently available in the project.</p></div>'
+        f'<ol class="workflow">{stages}</ol></section>{action_panel}'
+        f'{reference_gallery}{visual_asset_panel}'
+    )
+    active_page = "shots" if shot_floor else "production"
+    page_title = f"Shot Floor / {title}" if shot_floor else f"{title} - Production Studio"
+    page_eyebrow = "Shot floor" if shot_floor else "Production studio"
     page = f"""<!doctype html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{html.escape(title)} - Production Studio</title>
+    <title>{html.escape(page_title)}</title>
     <style>
         :root {{ color-scheme: dark; font-family: "Avenir Next", Avenir, sans-serif; --ink: #e8f1ff; --dim: #84a8c3; --line: #244664; --cyan: #61d0e6; --gold: #d6a84b; --green: #70d49b; }}
         * {{ box-sizing: border-box; }}
         body {{ margin: 0; min-height: 100vh; color: var(--ink); background: #061426; background-image: linear-gradient(135deg, #0b2744 0%, #061426 58%, #020914 100%); }}
         a {{ color: inherit; }}
+        .studio-nav {{ position: sticky; top: 0; z-index: 20; border-bottom: 1px solid var(--line); background: #04111ef2; backdrop-filter: blur(12px); }}
+        .studio-nav-inner {{ display: flex; width: min(1460px, calc(100% - 48px)); min-height: 54px; margin-inline: auto; align-items: stretch; justify-content: space-between; gap: 28px; }}
+        .studio-home, .studio-nav-links a {{ display: flex; align-items: center; color: var(--ink); font-size: .74rem; font-weight: 800; text-decoration: none; text-transform: uppercase; }} .studio-home {{ color: var(--cyan); }}
+        .studio-nav-links {{ display: flex; align-items: stretch; gap: 28px; }} .studio-nav-links a {{ border-bottom: 2px solid transparent; }} .studio-nav-links a:hover, .studio-nav-links a:focus-visible, .studio-nav-links a[aria-current="page"] {{ color: var(--cyan); border-bottom-color: var(--cyan); }}
         header, main, footer {{ width: min(1460px, calc(100% - 48px)); margin-inline: auto; }}
         header {{ display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 36px; align-items: end; min-height: 250px; padding: 52px 0 34px; border-bottom: 1px solid var(--line); }}
         .eyebrow, .shot-kicker {{ color: var(--cyan); font-size: 0.72rem; font-weight: 800; text-transform: uppercase; }}
@@ -1810,28 +2009,24 @@ fetchStatus().catch((error) => {{ actionStatus.textContent = error.message; }});
         footer {{ display: flex; justify-content: space-between; gap: 20px; padding: 22px 0 34px; color: var(--dim); border-top: 1px solid var(--line); font-size: 0.76rem; }}
         footer a {{ color: var(--cyan); text-decoration: none; }}
         @media (max-width: 1000px) {{ .workflow, .shots, .budget-grid, .visual-asset-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} .reference-row {{ grid-template-columns: 1fr; }} .reference-hub {{ grid-template-columns: 1fr auto; }} .reference-hub-stats {{ grid-row: 2; }} }}
-        @media (max-width: 680px) {{ header {{ grid-template-columns: 1fr; min-height: 0; padding-top: 34px; }} .completion {{ width: auto; border-left: 0; border-top: 1px solid var(--line); padding: 20px 0 0; }} .workflow, .shots, .budget-grid, .visual-asset-grid, .reference-motion-clips, .reference-hub {{ grid-template-columns: 1fr; }} .reference-hub-stats {{ grid-row: auto; flex-wrap: wrap; }} .reference-motion-fields {{ grid-template-columns: 1fr; }} .reference-motion-fields .wide {{ grid-column: auto; }} .reference-motion-scrubber {{ grid-template-columns: 1fr auto; }} .reference-frame-save {{ grid-column: 1 / -1; }} .section-head, footer, .action-panel {{ align-items: start; flex-direction: column; }} .action-panel pre {{ max-width: 100%; width: 100%; }} header, main, footer {{ width: min(100% - 28px, 1460px); }} }}
+        @media (max-width: 680px) {{ .studio-nav-inner {{ width: min(100% - 28px, 1460px); gap: 18px; overflow-x: auto; }} .studio-nav-links {{ gap: 20px; }} .studio-home, .studio-nav-links a {{ flex: 0 0 auto; }} header {{ grid-template-columns: 1fr; min-height: 0; padding-top: 34px; }} .completion {{ width: auto; border-left: 0; border-top: 1px solid var(--line); padding: 20px 0 0; }} .workflow, .shots, .budget-grid, .visual-asset-grid, .reference-motion-clips, .reference-hub {{ grid-template-columns: 1fr; }} .reference-hub-stats {{ grid-row: auto; flex-wrap: wrap; }} .reference-motion-fields {{ grid-template-columns: 1fr; }} .reference-motion-fields .wide {{ grid-column: auto; }} .reference-motion-scrubber {{ grid-template-columns: 1fr auto; }} .reference-frame-save {{ grid-column: 1 / -1; }} .section-head, footer, .action-panel {{ align-items: start; flex-direction: column; }} .action-panel pre {{ max-width: 100%; width: 100%; }} header, main, footer {{ width: min(100% - 28px, 1460px); }} }}
     </style>
 </head>
 <body>
+    {_studio_navigation(active_page)}
     <header>
-        <div><div class="eyebrow">Production studio / {shot_count} shots</div><h1>{html.escape(title)}</h1><p class="logline">{html.escape(logline)}</p></div>
+        <div><div class="eyebrow">{page_eyebrow} / {shot_count} shots</div><h1>{html.escape(title)}</h1><p class="logline">{html.escape(logline)}</p></div>
         <div class="completion"><strong>{completion}%</strong><span>Final clips ready<br>{final_count} of {shot_count}</span></div>
     </header>
     <main>
-        <section aria-labelledby="workflow-title"><div class="section-head"><h2 id="workflow-title">Production path</h2><p>Move from the approved storyboard through picture, performance, sound, and final shot review. Each stage reflects files currently available in the project.</p></div><ol class="workflow">{stages}</ol></section>
-        {action_panel}
-        {bom_panel}
-        {reference_gallery}
-        {visual_asset_panel}
-        <section aria-labelledby="shots-title"><div class="section-head"><h2 id="shots-title">Shot floor</h2><p>Open any shot to inspect its frame, prompt, dialogue, sound layers, lip sync, and final render.</p></div><div class="shots">{"".join(shot_cards)}</div></section>
+        {main_content}
     </main>
     <footer><span>Generated from storyboard.json / refresh with --create-deck</span><span>{storyboard_link} / <a href="../studio-operations.jsonl">Operation log</a></span></footer>
-    {action_script}
+    {"" if shot_floor else action_script}
 </body>
 </html>
 """
-    output = deck_dir / "index.html"
+    output = deck_dir / ("shots.html" if shot_floor else "index.html")
     output.write_text(page, encoding="utf-8")
     log(f"studio page saved: {output}")
     return output
@@ -1917,8 +2112,11 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
 
         studio_page = create_studio_index(
             storyboard, base, deck_dir, shots, review_token)
+        create_studio_index(
+            storyboard, base, deck_dir, shots, review_token, page_name="shots")
         create_reference_library_page(
             storyboard, base, deck_dir, review_token)
+        create_studio_bom_page(storyboard, base, deck_dir)
 
         all_shots = storyboard["shots"]
         previous_by_id = {
