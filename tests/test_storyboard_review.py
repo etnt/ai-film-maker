@@ -888,6 +888,45 @@ class StoryboardReviewTests(unittest.TestCase):
             )
         server.server_close()
 
+    def test_studio_clip_dry_run_displays_command_without_refresh(self) -> None:
+        self.storyboard["shots"][0]["video"]["duration"] = 8
+        self.storyboard_path.write_text(
+            json.dumps(self.storyboard), encoding="utf-8"
+        )
+        completed = threading.Event()
+        render_deck = mock.Mock()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0),
+            storyboard_path=self.storyboard_path,
+            base=self.base,
+            deck_dir=self.deck,
+            selected=None,
+            render_deck=render_deck,
+            token="test-token",
+        )
+
+        def complete_dry_run(*args, **kwargs):
+            completed.set()
+            return SimpleNamespace(returncode=0, stdout="generate_video.py --dry-run")
+
+        with mock.patch(
+            "storyboard_review.subprocess.run", side_effect=complete_dry_run
+        ) as run:
+            job = server.start_action(
+                "dry-run-clips",
+                shot_id="shot-01",
+                video_model="minimax/hailuo-3",
+            )
+            self.assertTrue(completed.wait(1))
+
+        command = run.call_args.args[0]
+        self.assertEqual(job["action"], "dry-run-clips")
+        self.assertIn("--clips-only", command)
+        self.assertIn("--dry-run", command)
+        self.assertEqual(command[-2:], ["--shots", "shot-01"])
+        render_deck.assert_not_called()
+        server.server_close()
+
     def test_studio_action_uses_720p_for_veo_fast(self) -> None:
         self.storyboard["shots"][0]["video"]["duration"] = 8
         self.storyboard_path.write_text(

@@ -42,6 +42,7 @@ import json
 import mimetypes
 import os
 import re
+import shlex
 import subprocess
 import sys
 import textwrap
@@ -94,6 +95,7 @@ The physical camera makes a substantial, decisive orbit to the left around the c
 DEFAULT_IMAGE_MODEL = "openai/gpt-image-2"
 DEFAULT_IMAGE_QUALITY = "medium"
 DEFAULT_VIDEO_MODEL = "minimax/hailuo-3"
+VIDEO_INPUT_REFERENCE_MODELS = frozenset({"minimax/hailuo-3"})
 
 ASSET_TYPES = {
     "character", "character_prop", "wardrobe", "location", "vehicle", "object",
@@ -278,7 +280,7 @@ shotActionButtons.forEach((button) => button.addEventListener('click', async () 
         shot_id: shotId,
         ...(button.dataset.soundId ? {{sound_id: button.dataset.soundId}} : {{}}),
     }};
-    if (button.dataset.action === 'render-clips') {{
+    if (['render-clips', 'dry-run-clips'].includes(button.dataset.action)) {{
         payload.video_model = button.closest('.video-render-control')
             .querySelector('.video-model-select').value;
     }}
@@ -313,7 +315,10 @@ shotActionButtons.forEach((button) => button.addEventListener('click', async () 
         const job = await readReviewJson(response);
         if (!response.ok) throw new Error(job.error || `HTTP ${{response.status}}`);
         presentShotJob(job);
-        shotActionPollTimer = setTimeout(() => fetchShotActionStatus(true), 500);
+        const refreshOnSuccess = button.dataset.action !== 'dry-run-clips';
+        shotActionPollTimer = setTimeout(
+            () => fetchShotActionStatus(refreshOnSuccess), 500
+        );
     }} catch (error) {{
         if (error instanceof TypeError) {{
             presentReviewServerError(error);
@@ -712,9 +717,27 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
     dialogue_ready = int(state["dialogue_ready"]) == int(state["dialogue_total"])
     layers_ready = int(state["layers_ready"]) == int(state["layers_total"])
     audio_ready = dialogue_ready and layers_ready
+    if previous_shot is not None:
+        previous_video = previous_shot.get("video", {}).get("output_file")
+        previous_final = previous_shot.get("audio", {}).get("output_file")
+        previous_ready = (
+            _deck_file_ready(base, previous_video)
+            or _deck_file_ready(base, previous_final)
+        )
+        if previous_ready and shot.get("start_image", {}).get("output_file"):
+            actions.append(button_markup(
+                "use-previous-final-frame",
+                "Use previous final frame",
+                confirm=True,
+                confirm_message=(
+                    "Replace this shot's start image with the last frame of "
+                    f"{previous_shot.get('id', 'the previous shot')}? Existing "
+                    "video renders will not be changed."
+                ),
+            ))
     if int(state["dialogue_ready"]) < int(state["dialogue_total"]):
         button("generate-dialogue", "Generate voice")
-    if not state["clip"] and shot.get("video", {}).get("output_file"):
+    if shot.get("video", {}).get("output_file"):
         configured_model = shot.get("video", {}).get("model")
         configured_duration = shot.get("video", {}).get("duration")
         video_models = (
@@ -738,7 +761,17 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
         actions.append(
             '<div class="video-render-control"><label>Video model '
             f'<select class="video-model-select">{"".join(options)}</select></label>'
-            f'{button_markup("render-clips", "Render video", confirm=True)}</div>'
+            f'{button_markup(
+                "render-clips",
+                "Regenerate raw clip" if state["clip"] else "Render video",
+                confirm=True,
+                confirm_message=(
+                    "Replace the existing raw clip with a newly generated video? "
+                    "This may use a paid generation API."
+                    if state["clip"] else None
+                ),
+            )}'
+            f'{button_markup("dry-run-clips", "Dry run")}</div>'
         )
     if not state["mix"] and audio.get("mix_file"):
         button(
@@ -766,8 +799,8 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
     )
     return (
         '<section class="shot-actions" aria-labelledby="shot-actions-title">'
-        '<div><h2 id="shot-actions-title">Missing assets</h2>'
-        '<p>Run this shot only. Existing outputs are reused.</p></div>'
+        '<div><h2 id="shot-actions-title">Shot actions</h2>'
+        '<p>Run this shot only. Existing outputs are reused unless you choose to regenerate them.</p></div>'
         f'{sounds}<div class="shot-action-buttons">{"".join(actions)}</div>'
         '<span id="shot-action-status" class="shot-action-status" aria-live="polite">'
         'Connecting to review server...</span><button id="shot-action-refresh" type="button" hidden>'
@@ -1287,6 +1320,85 @@ def _deck_visual_assets(shot: dict, project: dict, base: Path,
         '<section class="visual-assets" aria-labelledby="visual-assets-title">'
         '<h2 id="visual-assets-title">Visual assets</h2>'
         f'<ul>{"".join(cards)}</ul></section>'
+    )
+
+
+def _deck_video_references(shot: dict, project: dict, base: Path,
+                           deck_dir: Path) -> str:
+    reference_images = project.get("reference_images", {})
+    assets = project.get("assets", {})
+    video_cfg = shot.get("video", {})
+    input_mode = video_cfg.get("input_mode", "first_frame")
+    start_image = video_cfg.get("start_image")
+    entries = []
+    if start_image:
+        entries.append((
+            {
+                "image": start_image,
+                "role": (
+                    "Storyboard start-image guidance."
+                    if input_mode == "references" else "Exact first frame."
+                ),
+            },
+            "Visual reference" if input_mode == "references" else "Frame image",
+        ))
+    if input_mode == "references":
+        entries.extend(
+            (spec, "Explicit video reference")
+            for spec in video_cfg.get("references", [])
+            if isinstance(spec, dict)
+        )
+        for binding in shot.get("start_image", {}).get("assets", []):
+            if not isinstance(binding, dict):
+                continue
+            asset = assets.get(binding.get("asset")) if isinstance(assets, dict) else None
+            if not isinstance(asset, dict):
+                continue
+            source = f'Bound asset: {asset.get("name", binding.get("asset"))}'
+            entries.extend(
+                (spec, source)
+                for spec in asset.get("references", [])
+                if isinstance(spec, dict)
+            )
+    cards = []
+    seen_paths = set()
+    for spec, source in entries:
+        state = _asset_reference_states(
+            {"references": [spec]}, reference_images, base
+        )[0]
+        path = state.get("path")
+        if path is not None:
+            resolved_path = path.resolve()
+            if resolved_path in seen_paths:
+                continue
+            seen_paths.add(resolved_path)
+        status = str(state["status"])
+        status_label = (
+            "Anchor not generated" if status == "anchor not generated"
+            else status.title()
+        )
+        media = (
+            f'<img src="{deck_asset_url(path, deck_dir)}" '
+            f'alt="Video reference {html.escape(str(state["label"]), quote=True)}">'
+            if status == "ready"
+            else '<div class="asset-reference-missing">No preview</div>'
+        )
+        role = spec.get("role")
+        cards.append(
+            '<div class="asset-reference">'
+            f'{media}<strong>{html.escape(str(state["label"]))}</strong>'
+            f'<span>{html.escape(source)}</span>'
+            f'{f"<span>{html.escape(str(role))}</span>" if role else ""}'
+            f'<strong class="asset-readiness {status.replace(" ", "-")}">'
+            f'{html.escape(status_label)}</strong></div>'
+        )
+    if not cards:
+        return ""
+    return (
+        '<section class="video-references" aria-labelledby="video-references-title">'
+        '<h2 id="video-references-title">Video references</h2>'
+        f'<p><strong>Input mode:</strong> {html.escape(input_mode.replace("_", " ").title())}</p>'
+        f'<div class="asset-references">{"".join(cards)}</div></section>'
     )
 
 
@@ -2197,6 +2309,8 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
                 review_script = deck_review_script(shot["id"], review_token)
                 visual_assets = _deck_visual_assets(
                     shot, project, base, deck_dir)
+                video_references = _deck_video_references(
+                    shot, project, base, deck_dir)
 
                 page = f"""<!doctype html>
 <html lang="en">
@@ -2354,6 +2468,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
             <h1>{html.escape(shot['title'])}</h1>
             <p class="meta">{html.escape(' / '.join(metadata))}</p>
             <p class="synopsis">{html.escape(shot.get('synopsis', ''))}</p>
+            {video_references}
             {visual_assets}
             <h2>Video description</h2>
             {f'<form id="video-description-form" class="video-description-editor"><textarea name="video_prompt" required maxlength="50000">{html.escape(prompt.rstrip())}</textarea><div class="video-description-actions"><button id="save-video-description" type="submit">Save description</button><span id="video-description-status" aria-live="polite"></span></div></form>' if review_token is not None else f'<pre>{html.escape(prompt.rstrip())}</pre>'}
@@ -2881,11 +2996,34 @@ def compose_video_prompt(shot: dict, base: Path, assets: dict | None = None) -> 
     return prompt + _asset_continuity_block(bindings, assets, motion=True)
 
 
+def video_prompt_path(shot: dict, base: Path,
+                      assets: dict | None = None) -> Path:
+    """Return the authored prompt or materialize its runtime-composed form."""
+    video_cfg = shot["video"]
+    source_path = base / video_cfg["prompt_file"]
+    has_non_on_screen_speech = any(
+        speech_delivery(line) != "on_screen"
+        for line in shot.get("dialogue", [])
+    )
+    has_assets = bool(assets and shot.get("start_image", {}).get("assets"))
+    if not has_non_on_screen_speech and not has_assets:
+        return source_path
+    output_path = base / video_cfg["output_file"]
+    effective_path = output_path.with_suffix(".prompt.txt")
+    effective_path.parent.mkdir(parents=True, exist_ok=True)
+    effective_path.write_text(
+        compose_video_prompt(shot, base, assets).rstrip() + "\n",
+        encoding="utf-8",
+    )
+    return effective_path
+
+
 def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
                 video_model: str | None = None, video_duration: int | None = None,
                 video_resolution: str | None = None,
                 video_aspect_ratio: str | None = None,
-                assets: dict | None = None) -> bool:
+                assets: dict | None = None,
+                reference_images: dict | None = None) -> bool:
     """Invoke generate_video.py for one shot. Returns True on success.
 
     `video_model`, `video_duration`, `video_resolution` and
@@ -2902,21 +3040,26 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
     aspect_ratio = video_aspect_ratio if video_aspect_ratio is not None \
         else video_cfg.get("aspect_ratio")
 
+    model = video_model or video_cfg.get("model", DEFAULT_VIDEO_MODEL)
+    input_mode = video_cfg.get("input_mode", "first_frame")
+    if input_mode not in {"first_frame", "references"}:
+        raise VisualAssetError(
+            f"shot {shot['id']} video input_mode must be 'first_frame' or "
+            f"'references', not {input_mode!r}"
+        )
+    if input_mode == "references" and model not in VIDEO_INPUT_REFERENCE_MODELS:
+        raise VisualAssetError(
+            f"model {model!r} does not support video input_mode 'references'"
+        )
     command = [
         sys.executable, str(base / "generate_video.py"),
-        "-i", str(base / video_cfg["start_image"]),
         "-o", str(base / video_cfg["output_file"]),
-        "-m", video_model or video_cfg.get("model", DEFAULT_VIDEO_MODEL),
+        "-m", model,
     ]
-    has_non_on_screen_speech = any(
-        speech_delivery(line) != "on_screen"
-        for line in shot.get("dialogue", [])
-    )
+    if input_mode == "first_frame":
+        command += ["-i", str(base / video_cfg["start_image"])]
     has_assets = bool(assets and shot.get("start_image", {}).get("assets"))
-    if has_non_on_screen_speech or has_assets:
-        command += ["--prompt", compose_video_prompt(shot, base, assets)]
-    else:
-        command += ["--prompt-file", str(base / video_cfg["prompt_file"])]
+    command += ["--prompt-file", str(video_prompt_path(shot, base, assets))]
     if duration is not None:
         command += ["--duration", str(duration)]
     if resolution is not None:
@@ -2925,13 +3068,32 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
         command += ["--aspect-ratio", aspect_ratio]
     if not video_cfg.get("audio", True):
         command.append("--no-audio")
+    if input_mode == "references":
+        video_reference_specs = list(video_cfg.get("references", []))
+        if has_assets:
+            for binding in shot["start_image"]["assets"]:
+                video_reference_specs.extend(
+                    assets[binding["asset"]].get("references", [])
+                )
+        resolved_references = merge_input_references([
+            {
+                "path": base / video_cfg["start_image"],
+                "role": "Storyboard start-image guidance.",
+            },
+            *_resolved_reference_specs(
+                video_reference_specs, reference_images or {}, base
+            ),
+        ]
+        )
+        for reference in resolved_references:
+            command += ["--reference-image", str(reference["path"])]
     command.extend(video_args)
 
     log(f"[{shot['id']}] rendering clip -> {video_cfg['output_file']}")
     if not dry_run:
         (base / video_cfg["output_file"]).parent.mkdir(parents=True, exist_ok=True)
     if dry_run:
-        print(" ".join(command))
+        print(shlex.join(command))
         return True
     try:
         subprocess.run(command, check=True)
@@ -2939,7 +3101,7 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
         log(f"[{shot['id']}] ERROR: clip rendering failed with exit code "
             f"{exc.returncode}; the actual cause is printed above by "
             f"generate_video.py.")
-        log(f"[{shot['id']}] command was: {' '.join(command)}")
+        log(f"[{shot['id']}] command was: {shlex.join(command)}")
         log(f"[{shot['id']}] the clip was not generated — fix the cause above "
             f"and re-run this shot.")
         return False
@@ -3411,7 +3573,8 @@ def main(argv: list[str] | None = None) -> None:
                                video_duration=args.video_duration,
                                video_resolution=args.video_resolution,
                                video_aspect_ratio=args.video_aspect_ratio,
-                               assets=assets)
+                               assets=assets,
+                               reference_images=reference_images)
             if not rendered:
                 failed_shots.append(shot["id"])
                 if args.fail_fast:

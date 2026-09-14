@@ -58,6 +58,7 @@ DEFAULT_MODEL = "minimax/hailuo-3"
 H3_DURATIONS = (5, 15)                      # inclusive, integer seconds
 H3_RESOLUTIONS = ("2K",)
 H3_ASPECT_RATIOS = ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+INPUT_REFERENCE_MODELS = frozenset({"minimax/hailuo-3"})
 
 ALLOWED_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 
@@ -279,6 +280,22 @@ def build_payload(args: argparse.Namespace) -> dict:
     if frame_images:
         payload["frame_images"] = frame_images
 
+    if args.reference_image:
+        if args.model not in INPUT_REFERENCE_MODELS:
+            die(f"Model '{args.model}' does not support input reference images.")
+        if args.model == "minimax/hailuo-3" and frame_images:
+            die(
+                "MiniMax Hailuo 3 cannot combine --image/--last-image with "
+                "--reference-image; choose frame images or references."
+            )
+        payload["input_references"] = [
+            {
+                "type": "image_url",
+                "image_url": {"url": image_url_for(reference)},
+            }
+            for reference in args.reference_image
+        ]
+
     # ---- provider-specific passthrough options (optional JSON string) ----
     if args.provider_options:
         try:
@@ -461,6 +478,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                              "URL is passed through")
     parser.add_argument("--last-image", metavar="FILE_OR_URL",
                         help="optional last-frame image (end the clip on this frame)")
+    parser.add_argument("--reference-image", action="append", default=[],
+                        metavar="FILE_OR_URL",
+                        help="additional visual reference image; repeat for "
+                             "multiple references (supported models only)")
 
     parser.add_argument("-m", "--model", default=DEFAULT_MODEL,
                         help=f"video model slug (default: {DEFAULT_MODEL})")
@@ -570,8 +591,12 @@ def main(argv: list[str] | None = None) -> None:
         "model": payload.get("model") or completed.get("model"),
         "prompt": payload.get("prompt"),
         "request_parameters": {k: v for k, v in payload.items()
-                               if k not in ("prompt", "model", "frame_images")},
+                               if k not in (
+                                   "prompt", "model", "frame_images",
+                                   "input_references",
+                               )},
         "frame_images": bool(payload.get("frame_images")),
+        "input_reference_count": len(payload.get("input_references", [])),
         "usage": completed.get("usage"),
         "unsigned_urls": completed.get("unsigned_urls"),
         "output_file": str(output_path),

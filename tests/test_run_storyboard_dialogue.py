@@ -396,7 +396,7 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn("no visible character mouths or lip-syncs", prompt)
         self.assertNotIn("Ready.", prompt)
 
-    def test_render_clip_passes_effective_voice_over_prompt_inline(self) -> None:
+    def test_render_clip_passes_effective_voice_over_prompt_file(self) -> None:
         shot = self.storyboard["shots"][0]
         line = shot["dialogue"][0]
         line["speaker"] = line.pop("character")
@@ -407,9 +407,10 @@ class RunStoryboardDialogueTests(unittest.TestCase):
             run_storyboard.render_clip(shot, self.base, [], False)
 
         command = run.call_args.args[0]
-        self.assertIn("--prompt", command)
-        self.assertNotIn("--prompt-file", command)
-        self.assertIn("voice-over narration", command[command.index("--prompt") + 1])
+        self.assertNotIn("--prompt", command)
+        prompt_path = Path(command[command.index("--prompt-file") + 1])
+        self.assertEqual(prompt_path.name, "shot-01.prompt.txt")
+        self.assertIn("voice-over narration", prompt_path.read_text(encoding="utf-8"))
 
     def test_deck_shows_muted_raw_video_alongside_final(self) -> None:
         image = self.project / "images" / "shot-01.png"
@@ -442,6 +443,11 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn('src="../clips/raw/shot-01.mp4"', page)
         self.assertIn('id="final-video" controls', page)
         self.assertIn('src="../clips/final/shot-01.mp4"', page)
+        self.assertIn(">Regenerate raw clip</button>", page)
+        self.assertIn(
+            "Replace the existing raw clip with a newly generated video?",
+            page,
+        )
         self.assertIn("Start frame for First shot", page)
         self.assertLess(page.index("Start frame for First shot"), page.index('id="raw-video"'))
         self.assertLess(page.index('<section class="audio-review">'), page.index('id="raw-video"'))
@@ -485,7 +491,7 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         )
         page = (deck / "shot-01.html").read_text(encoding="utf-8")
 
-        self.assertIn("Missing assets", page)
+        self.assertIn("Shot actions", page)
         self.assertIn('data-action="generate-dialogue"', page)
         self.assertIn('data-action="render-clips" data-confirm="true"', page)
         self.assertIn('<option value="minimax/hailuo-3" selected>', page)
@@ -500,6 +506,39 @@ class RunStoryboardDialogueTests(unittest.TestCase):
         self.assertIn('data-action="build-mixes" data-confirm="false" data-blocked="true" disabled', page)
         self.assertIn('data-action="build-finals" data-confirm="false" data-blocked="true" disabled', page)
         self.assertIn('id="render-mix" type="button" disabled', page)
+
+    def test_review_shot_can_use_previous_final_frame(self) -> None:
+        previous = json.loads(json.dumps(self.storyboard["shots"][0]))
+        previous["id"] = "shot-00"
+        previous["title"] = "Previous shot"
+        previous["synopsis"] = "The preceding moment."
+        previous["start_image"] = {
+            "output_file": "Project/images/shot-00.png"
+        }
+        previous["video"]["output_file"] = "Project/clips/raw/shot-00.mp4"
+        self.storyboard["shots"].insert(0, previous)
+        previous_clip = self.project / "clips" / "raw" / "shot-00.mp4"
+        previous_clip.parent.mkdir(parents=True)
+        previous_clip.write_bytes(b"previous clip")
+        self.storyboard["shots"][1]["start_image"] = {
+            "output_file": "Project/images/shot-01.png"
+        }
+        self.storyboard["shots"][1]["title"] = "Current shot"
+        self.storyboard["shots"][1]["synopsis"] = "The next moment."
+        deck = self.project / "deck"
+
+        run_storyboard.create_deck(
+            self.storyboard, self.base.resolve(), deck, None,
+            review_token="test-token",
+        )
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+
+        self.assertIn('data-action="use-previous-final-frame"', page)
+        self.assertIn(">Use previous final frame</button>", page)
+        self.assertIn(
+            "Replace this shot&#x27;s start image with the last frame of shot-00?",
+            page,
+        )
 
     def test_review_shot_disables_models_with_incompatible_duration(self) -> None:
         self.storyboard["shots"][0]["title"] = "First shot"

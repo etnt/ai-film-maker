@@ -67,6 +67,7 @@ STUDIO_ACTION_FLAGS = {
     "generate-images": "--images-only",
     "generate-dialogue": "--voices-only",
     "render-clips": "--clips-only",
+    "dry-run-clips": "--clips-only",
     "build-mixes": "--audio-only",
     "build-finals": "--mix-audio",
     "generate-sound-candidates": "--generate-sound-candidates",
@@ -615,9 +616,9 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             "remove-reference-image"}:
             raise ReviewRequestError(f"unknown studio action: {action}")
         if video_model is not None:
-            if action != "render-clips":
+            if action not in {"render-clips", "dry-run-clips"}:
                 raise ReviewRequestError(
-                    "video_model is only valid for render-clips"
+                    "video_model is only valid for render-clips or dry-run-clips"
                 )
             if video_model not in VIDEO_RENDER_PROFILES:
                 raise ReviewRequestError(f"unsupported video model: {video_model}")
@@ -1144,6 +1145,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 "--video-resolution",
                 str(VIDEO_RENDER_PROFILES[video_model]["resolution"]),
             ))
+        if action == "dry-run-clips":
+            command.append("--dry-run")
         if shot_id is not None:
             command.extend(("--shots", shot_id))
         elif self.selected:
@@ -1164,7 +1167,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             )
             output = result.stdout[-MAX_ACTION_OUTPUT:]
             status = "succeeded" if result.returncode == 0 else "failed"
-            if result.returncode == 0:
+            if result.returncode == 0 and action != "dry-run-clips":
                 with self.render_lock:
                     storyboard = json.loads(
                         self.storyboard_path.read_text(encoding="utf-8")

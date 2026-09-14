@@ -168,19 +168,62 @@ class StoryboardVisualAssetTests(unittest.TestCase):
         self.shot["video"] = {
             "prompt_file": "Project/prompts/video.txt",
             "start_image": "Project/images/output.png",
+            "input_mode": "references",
+            "output_file": "Project/clips/output.mp4",
+            "references": [{
+                "ref": "character",
+                "role": "Character entering after the first frame.",
+            }],
+        }
+
+        with mock.patch.object(run_storyboard.subprocess, "run") as run:
+            run_storyboard.render_clip(
+                self.shot, self.base, [], False, assets=self.assets,
+                reference_images=self.reference_images,
+            )
+
+        command = run.call_args.args[0]
+        self.assertNotIn("--prompt", command)
+        self.assertNotIn("-i", command)
+        prompt_path = Path(command[command.index("--prompt-file") + 1])
+        composed = prompt_path.read_text(encoding="utf-8")
+        self.assertEqual(prompt_path.name, "output.prompt.txt")
+        self.assertIn("Literal video prompt.", composed)
+        self.assertIn("ASSET CONTINUITY (binding):", composed)
+        self.assertIn("Do not morph or detach it during motion.", composed)
+        reference_paths = [
+            command[index + 1]
+            for index, value in enumerate(command)
+            if value == "--reference-image"
+        ]
+        self.assertEqual(
+            reference_paths,
+            [
+                str(self.base / "Project" / "images" / "output.png"),
+                str(self.character_image),
+                str(self.asset_image),
+            ],
+        )
+
+    def test_video_command_omits_asset_references_for_unsupported_model(self) -> None:
+        prompt = self.base / "Project" / "prompts" / "video.txt"
+        prompt.parent.mkdir()
+        prompt.write_text("Literal video prompt.", encoding="utf-8")
+        self.shot["video"] = {
+            "prompt_file": "Project/prompts/video.txt",
+            "start_image": "Project/images/output.png",
             "output_file": "Project/clips/output.mp4",
         }
 
         with mock.patch.object(run_storyboard.subprocess, "run") as run:
             run_storyboard.render_clip(
-                self.shot, self.base, [], False, assets=self.assets
+                self.shot, self.base, [], False,
+                video_model="kwaivgi/kling-v3.0-std",
+                assets=self.assets,
+                reference_images=self.reference_images,
             )
 
-        command = run.call_args.args[0]
-        composed = command[command.index("--prompt") + 1]
-        self.assertIn("Literal video prompt.", composed)
-        self.assertIn("ASSET CONTINUITY (binding):", composed)
-        self.assertIn("Do not morph or detach it during motion.", composed)
+        self.assertNotIn("--reference-image", run.call_args.args[0])
 
     def test_deck_renders_visual_asset_inventory_and_escaped_shot_details(self) -> None:
         prompt = self.base / "Project" / "prompts" / "video.txt"
@@ -195,11 +238,17 @@ class StoryboardVisualAssetTests(unittest.TestCase):
             "synopsis": "The tool is visible.",
             "video": {
                 "prompt_file": "Project/prompts/video.txt",
+                "start_image": "Project/images/output.png",
+                "input_mode": "references",
                 "output_file": "Project/clips/shot-01.mp4",
+                "references": [{
+                    "ref": "character",
+                    "role": "Character identity after the first frame.",
+                }],
             },
         })
         self.shot["start_image"]["output_file"] = "Project/images/output.png"
-        self.shot["start_image"]["output_file"] = "Project/images/output.png"
+        (self.base / "Project" / "images" / "output.png").write_bytes(b"output")
         storyboard = {
             "project": {
                 "title": "Asset Studio",
@@ -210,7 +259,9 @@ class StoryboardVisualAssetTests(unittest.TestCase):
         }
         deck = self.base / "Project" / "deck"
 
-        run_storyboard.create_deck(storyboard, self.base, deck, None)
+        run_storyboard.create_deck(
+            storyboard, self.base, deck, None, review_token="test-token"
+        )
 
         studio = (deck / "index.html").read_text(encoding="utf-8")
         page = (deck / "shot-01.html").read_text(encoding="utf-8")
@@ -218,6 +269,15 @@ class StoryboardVisualAssetTests(unittest.TestCase):
         self.assertIn("1 asset bound across 1 shot", studio)
         self.assertIn("1 of 1 references ready", studio)
         self.assertIn("Tool &lt;alpha&gt;", studio)
+        self.assertIn("Video references", page)
+        self.assertIn("Input mode:</strong> References", page)
+        self.assertIn("Storyboard start-image guidance.", page)
+        self.assertIn('src="../images/output.png"', page)
+        self.assertIn("Explicit video reference", page)
+        self.assertIn("Character identity after the first frame.", page)
+        self.assertIn('src="../images/character.png"', page)
+        self.assertIn('data-action="dry-run-clips"', page)
+        self.assertIn(">Dry run</button>", page)
         self.assertIn("Visual assets", page)
         self.assertIn("character_prop", page)
         self.assertIn("Featured", page)
