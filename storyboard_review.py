@@ -61,6 +61,7 @@ from visual_asset_manager import (
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_ACTION_OUTPUT = 64 * 1024
 MAX_LOGGED_OUTPUT = 8 * 1024
+MAX_VIDEO_PROMPT_CHARS = 50_000
 STUDIO_ACTION_FLAGS = {
     "validate-audio": "--validate-audio",
     "generate-images": "--images-only",
@@ -603,11 +604,12 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                      motion_prompt: str | None = None,
                      motion_file: str | None = None,
                      reference_prompt: str | None = None,
-                     aspect_ratio: str | None = None) -> dict[str, Any]:
+                     aspect_ratio: str | None = None,
+                     video_prompt: str | None = None) -> dict[str, Any]:
         flag = STUDIO_ACTION_FLAGS.get(action)
         if flag is None and action not in {
             "approve-sound-candidate", "approve-visual-asset-candidate",
-            "update-visual-asset",
+            "update-visual-asset", "update-video-prompt",
             "use-previous-final-frame", "generate-reference-motion",
             "save-reference-frame", "create-reference-image",
             "remove-reference-image"}:
@@ -626,6 +628,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         visual_update: dict | None = None
         reference_motion: dict[str, Any] | None = None
         reference_update: dict[str, Any] | None = None
+        video_prompt_update: tuple[Path, str] | None = None
         if shot_id is not None:
             if not isinstance(shot_id, str) or not shot_id:
                 raise ReviewRequestError("shot_id must be a non-empty string")
@@ -654,9 +657,10 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     f"{video_model} does not support {duration}s; "
                     f"supported durations: {values}s"
                 )
-        if action == "use-previous-final-frame" and shot_id is None:
+        if action in {"use-previous-final-frame", "update-video-prompt"} \
+                and shot_id is None:
             raise ReviewRequestError(
-                "use-previous-final-frame requires shot_id"
+                f"{action} requires shot_id"
             )
         if frame_timestamp is not None:
             if action not in {"use-previous-final-frame", "save-reference-frame"}:
@@ -666,7 +670,22 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             frame_timestamp = _number(
                 frame_timestamp, "frame_timestamp", 0.0, 86_400.0
             )
-        if action in {"create-reference-image", "remove-reference-image"}:
+        if action == "update-video-prompt":
+            if not isinstance(video_prompt, str) or not video_prompt.strip():
+                raise ReviewRequestError("video_prompt must be non-empty")
+            if len(video_prompt) > MAX_VIDEO_PROMPT_CHARS:
+                raise ReviewRequestError(
+                    f"video_prompt must be at most {MAX_VIDEO_PROMPT_CHARS} characters"
+                )
+            prompt_value = selected_shot.get("video", {}).get("prompt_file") \
+                if selected_shot is not None else None
+            if not isinstance(prompt_value, str) or not prompt_value:
+                raise ReviewRequestError(f"{shot_id} has no configured video prompt")
+            prompt_path = (self.base / prompt_value).resolve()
+            if not prompt_path.is_relative_to(self.base.resolve()):
+                raise ReviewRequestError(f"unsafe video prompt path for {shot_id}")
+            video_prompt_update = (prompt_path, video_prompt.strip() + "\n")
+        elif action in {"create-reference-image", "remove-reference-image"}:
             if not isinstance(reference_id, str) or not reference_id:
                 raise ReviewRequestError(f"{action} requires reference_id")
             try:
@@ -849,7 +868,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             sound_id, asset_id, reference_id, candidate_file,
             trim_start, trim_end, reviewer, asset_patch,
             source_image, motion_prompt, motion_file,
-            reference_prompt, aspect_ratio)):
+            reference_prompt, aspect_ratio, video_prompt)):
             raise ReviewRequestError(
                 "sound candidate fields require a sound candidate action"
             )
@@ -880,6 +899,10 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             "motion_prompt": motion_prompt, "motion_file": motion_file,
             "reference_prompt": reference_prompt, "aspect_ratio": aspect_ratio,
             "asset_patch": asset_patch,
+            "video_prompt": (
+                f"[{len(video_prompt)} characters]"
+                if video_prompt is not None else None
+            ),
         }
         self.log_operation(
             "started", job["id"], action, "running", parameters=parameters,
@@ -890,7 +913,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 job["id"], action, flag, shot_id, sound_id, approval,
                 video_model, asset_id, reference_id, visual_approval,
                 visual_update, frame_timestamp, reference_motion,
-                reference_update,
+                reference_update, video_prompt_update,
             ),
             daemon=True,
         ).start()
@@ -905,7 +928,28 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     visual_update: dict | None,
                     frame_timestamp: float | None,
                     reference_motion: dict[str, Any] | None,
-                    reference_update: dict[str, Any] | None) -> None:
+                    reference_update: dict[str, Any] | None,
+                    video_prompt_update: tuple[Path, str] | None) -> None:
+        if action == "update-video-prompt":
+            assert shot_id is not None and video_prompt_update is not None
+            try:
+                with self.render_lock:
+                    prompt_path, prompt = video_prompt_update
+                    atomic_write_text(prompt_path, prompt)
+                    storyboard = json.loads(
+                        self.storyboard_path.read_text(encoding="utf-8")
+                    )
+                    self.render_deck(
+                        storyboard, self.base, self.deck_dir, self.selected,
+                        review_token=self.review_token,
+                    )
+                output = f"Video description saved: {prompt_path}"
+                status = "succeeded"
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                output = str(exc)
+                status = "failed"
+            self.finish_action(job_id, action, status, output)
+            return
         if action in {"create-reference-image", "remove-reference-image"}:
             assert reference_id is not None and reference_update is not None
             try:
@@ -1200,7 +1244,7 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                             "asset_id", "reference_id", "asset_patch",
                             "frame_timestamp", "source_image",
                             "motion_prompt", "motion_file", "reference_prompt",
-                            "aspect_ratio"
+                            "aspect_ratio", "video_prompt"
                         } \
                         or not isinstance(payload["action"], str) \
                         or ("shot_id" in payload
@@ -1228,7 +1272,9 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                         or ("reference_prompt" in payload
                             and not isinstance(payload["reference_prompt"], str)) \
                         or ("aspect_ratio" in payload
-                            and not isinstance(payload["aspect_ratio"], str)):
+                            and not isinstance(payload["aspect_ratio"], str)) \
+                        or ("video_prompt" in payload
+                            and not isinstance(payload["video_prompt"], str)):
                     raise ReviewRequestError(
                         "request must contain a string action and optional "
                         "shot_id and sound_id"
@@ -1251,6 +1297,7 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                     motion_file=payload.get("motion_file"),
                     reference_prompt=payload.get("reference_prompt"),
                     aspect_ratio=payload.get("aspect_ratio"),
+                    video_prompt=payload.get("video_prompt"),
                 )
                 self._json(HTTPStatus.ACCEPTED, job)
             except (ReviewRequestError, json.JSONDecodeError) as exc:

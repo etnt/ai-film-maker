@@ -413,6 +413,54 @@ class StoryboardReviewTests(unittest.TestCase):
             server.start_action("render-clips", shot_id="missing-shot")
         server.server_close()
 
+    def test_update_video_prompt_saves_configured_file_and_refreshes_deck(self) -> None:
+        prompt = self.project / "prompts" / "shot-01.txt"
+        prompt.parent.mkdir(parents=True)
+        prompt.write_text("Original description.\n", encoding="utf-8")
+        self.storyboard["shots"][0]["video"]["prompt_file"] = \
+            "Project/prompts/shot-01.txt"
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        render_deck = mock.Mock(side_effect=lambda *args, **kwargs: completed.set())
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=render_deck, token="test-token",
+        )
+
+        server.start_action(
+            "update-video-prompt", shot_id="shot-01",
+            video_prompt="Revised camera move and performance.",
+        )
+        self.assertTrue(completed.wait(1))
+
+        self.assertEqual(
+            prompt.read_text(encoding="utf-8"),
+            "Revised camera move and performance.\n",
+        )
+        self.assertEqual(server.action_status()["status"], "succeeded")
+        render_deck.assert_called_once()
+        server.server_close()
+
+    def test_update_video_prompt_rejects_empty_and_unsafe_paths(self) -> None:
+        self.storyboard["shots"][0]["video"]["prompt_file"] = "../outside.txt"
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(), token="test-token",
+        )
+
+        with self.assertRaisesRegex(ReviewRequestError, "non-empty"):
+            server.start_action(
+                "update-video-prompt", shot_id="shot-01", video_prompt="  "
+            )
+        with self.assertRaisesRegex(ReviewRequestError, "unsafe"):
+            server.start_action(
+                "update-video-prompt", shot_id="shot-01", video_prompt="Revised"
+            )
+        server.server_close()
+
     def test_visual_asset_candidate_action_uses_isolated_runner_command(self) -> None:
         self.storyboard["project"] = {
             "reference_images": {
@@ -1131,6 +1179,49 @@ class StoryboardReviewTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 400)
         raised.exception.close()
         run.assert_not_called()
+
+    def test_studio_action_endpoint_accepts_video_prompt_update(self) -> None:
+        prompt = self.project / "prompts" / "shot-01.txt"
+        prompt.parent.mkdir(parents=True)
+        prompt.write_text("Original description.\n", encoding="utf-8")
+        self.storyboard["shots"][0]["video"]["prompt_file"] = \
+            "Project/prompts/shot-01.txt"
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token",
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/api/actions",
+                data=json.dumps({
+                    "action": "update-video-prompt",
+                    "shot_id": "shot-01",
+                    "video_prompt": "Saved through the review API.",
+                }).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Review-Token": "test-token",
+                },
+            )
+            with urllib.request.urlopen(request) as response:
+                self.assertEqual(response.status, 202)
+            self.assertTrue(completed.wait(1))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        self.assertEqual(
+            prompt.read_text(encoding="utf-8"),
+            "Saved through the review API.\n",
+        )
 
     def test_studio_action_endpoint_rejects_browser_supplied_sound_prompt(self) -> None:
         server = StoryboardReviewServer(

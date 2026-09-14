@@ -200,6 +200,9 @@ const shotActionButtons = [...document.querySelectorAll('.shot-action-button')];
 const shotActionStatus = document.querySelector('#shot-action-status');
 const shotActionOutput = document.querySelector('#shot-action-output');
 const shotActionRefresh = document.querySelector('#shot-action-refresh');
+const videoDescriptionForm = document.querySelector('#video-description-form');
+const videoDescriptionStatus = document.querySelector('#video-description-status');
+const saveVideoDescription = document.querySelector('#save-video-description');
 let shotActionPollTimer;
 
 async function readReviewJson(response) {{
@@ -220,6 +223,11 @@ function presentShotJob(job) {{
     shotActionButtons.forEach((button) => {{
         button.disabled = running || button.dataset.blocked === 'true';
     }});
+    if (saveVideoDescription) saveVideoDescription.disabled = running;
+    if (videoDescriptionStatus && job.action === 'update-video-prompt') {{
+        videoDescriptionStatus.textContent = running ? 'Saving...' :
+            job.status === 'succeeded' ? 'Saved.' : job.output || 'Save failed.';
+    }}
     if (!shotActionStatus) return;
     if (job.status === 'idle') {{
         shotActionStatus.textContent = 'Ready.';
@@ -241,6 +249,7 @@ function presentShotJob(job) {{
 
 function presentReviewServerError(error) {{
     shotActionButtons.forEach((button) => {{ button.disabled = true; }});
+    if (saveVideoDescription) saveVideoDescription.disabled = true;
     if (!shotActionStatus) return;
     shotActionStatus.textContent =
         `Review server unavailable. Reopen this page from the active review-server URL. (${{error.message}})`;
@@ -318,7 +327,33 @@ shotActionButtons.forEach((button) => button.addEventListener('click', async () 
     }}
 }}));
 if (shotActionRefresh) shotActionRefresh.addEventListener('click', () => location.reload());
-if (shotActionButtons.length) {{
+if (videoDescriptionForm) {{
+    videoDescriptionForm.addEventListener('submit', async (event) => {{
+        event.preventDefault();
+        clearTimeout(shotActionPollTimer);
+        saveVideoDescription.disabled = true;
+        videoDescriptionStatus.textContent = 'Saving...';
+        try {{
+            const response = await fetch('/api/actions', {{
+                method: 'POST',
+                headers: {{'Content-Type': 'application/json', 'X-Review-Token': reviewToken}},
+                body: JSON.stringify({{
+                    action: 'update-video-prompt',
+                    shot_id: shotId,
+                    video_prompt: videoDescriptionForm.elements.video_prompt.value,
+                }}),
+            }});
+            const job = await readReviewJson(response);
+            if (!response.ok) throw new Error(job.error || `HTTP ${{response.status}}`);
+            videoDescriptionStatus.textContent = 'Saving video description...';
+            shotActionPollTimer = setTimeout(() => fetchShotActionStatus(true), 250);
+        }} catch (error) {{
+            videoDescriptionStatus.textContent = error.message;
+            saveVideoDescription.disabled = false;
+        }}
+    }});
+}}
+if (shotActionButtons.length || videoDescriptionForm) {{
     fetchShotActionStatus().catch(presentReviewServerError);
 }}
 document.querySelectorAll('.gain-control').forEach((control) => {{
@@ -2208,6 +2243,11 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
             color: #dcecff; background: #081d31; border-left: 3px solid #43a7ce;
             font: 0.92rem/1.65 "SFMono-Regular", Consolas, monospace;
         }}
+        .video-description-editor {{ display: grid; gap: 10px; }}
+        .video-description-editor textarea {{ width: 100%; min-height: 280px; padding: 18px; resize: vertical; color: #dcecff; background: #081d31; border: 1px solid #315b7c; border-left: 3px solid #43a7ce; font: 0.92rem/1.65 "SFMono-Regular", Consolas, monospace; }}
+        .video-description-actions {{ display: flex; align-items: center; gap: 12px; }}
+        #save-video-description {{ min-height: 38px; padding: 8px 12px; color: #04111e; font-weight: 800; background: #69d0e6; border: 0; cursor: pointer; }}
+        #save-video-description:disabled {{ cursor: wait; opacity: .55; }} #video-description-status {{ color: #7fa5c1; font-size: .78rem; }}
         .audio-review ul {{ display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }}
         .dialogue-line, .audio-layer {{ padding: 14px 16px; border-left: 3px solid #43a7ce; background: #081d31; }}
         .audio-layer {{ border-left-color: #d6a84b; }}
@@ -2316,7 +2356,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
             <p class="synopsis">{html.escape(shot.get('synopsis', ''))}</p>
             {visual_assets}
             <h2>Video description</h2>
-            <pre>{html.escape(prompt.rstrip())}</pre>
+            {f'<form id="video-description-form" class="video-description-editor"><textarea name="video_prompt" required maxlength="50000">{html.escape(prompt.rstrip())}</textarea><div class="video-description-actions"><button id="save-video-description" type="submit">Save description</button><span id="video-description-status" aria-live="polite"></span></div></form>' if review_token is not None else f'<pre>{html.escape(prompt.rstrip())}</pre>'}
         </article>
     </main>
     {review_script}
