@@ -54,6 +54,7 @@
       "video": {
         "prompt_file": "<project>/prompts/shot-01-video.txt",
         "start_image": "<project>/images/shot-01.png",
+        "input_mode": "first_frame",
         "model": "minimax/hailuo-3",
         "duration": 8,
         "resolution": "2K",

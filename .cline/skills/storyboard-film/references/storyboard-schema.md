@@ -134,6 +134,7 @@ directory).
   "video": {
     "prompt_file": "<project>/prompts/shot-01-video.txt",
     "start_image": "<project>/images/shot-01.png",
+    "input_mode": "first_frame",
     "model": "<video model>",
     "duration": 8,
     "resolution": "1080p",
@@ -169,6 +170,19 @@ Rules:
   Lines may not overlap unless `audio.allow_overlap` is true, and the last line
   must leave the default 0.25-second tail margin.
 - `video.duration` must be a value the model actually supports (verify live).
+- `video.input_mode` is `first_frame` (default), `references`, or
+  `reverse_frame_pair`. Flag shots where a recurring character is absent from
+  the opening frame and enters or is revealed as reverse frame-pair candidates,
+  especially when exact identity or final blocking matters.
+- `reverse_frame_pair` requires `video.end_image`. `video.start_image` remains
+  the intended forward opening frame and `video.end_image` is the intended
+  forward final frame. The generator receives them in reverse order, the video
+  prompt describes that backward generation direction, and the runner reverses
+  the result with FFmpeg. Use `video.audio: false` and build audio in
+  postproduction.
+- `references` uses the shot image, explicit `video.references`, and bound
+  asset references as visual guidance without locking the first frame. It is
+  available only on models supported by the runner.
 - `command` must stay in sync with the structured fields (the runner builds
   its own argv from the fields; `command` is the human-facing equivalent).
 

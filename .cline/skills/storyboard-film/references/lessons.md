@@ -2,6 +2,24 @@
 
 Production notes discovered while using this skill. Append after each run.
 
+## 2026-09-15 — Character entrances and reverse frame pairs
+
+- **An empty opening frame cannot preserve an entering character's identity.**
+  When a recurring character comes into view during a shot, flag the shot as a
+  reverse frame-pair candidate. If identity and final blocking matter, compose
+  and approve the character-present final frame, generate backward from it to
+  the empty opening frame, then reverse the result.
+- **Prompt in generation direction.** Describe the character moving backward
+  out of frame toward the supplied empty endpoint. The reversed output then
+  plays as the intended entrance. Favor ordinary motion and occlusion; forbid
+  morphing, dissolving, shrinking, duplication, and erasure.
+- **Reverse video, not audio.** Set `video.audio: false` and use the managed
+  postproduction mix. Reversed model-native dialogue and sound are unusable.
+- This is a review flag rather than a universal rule. Forward generation can
+  remain appropriate for distant or identity-insensitive entrances, and
+  reference-image mode can provide looser identity guidance on supported
+  models.
+
 ## 2026-09-07 — The-Repairman (first production)
 
 - **Create output directories before downloading.** `generate_video.py`

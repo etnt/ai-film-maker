@@ -28,6 +28,19 @@ five anchors, three-detail check); minimum bar for every shot:
 - One visual subject + one motivated camera move.
 - A deliberate insert/scale shot every ~5 shots sells what dialogue cannot.
 
+**Flag entrances and reveals during shot design.** When a recurring character
+is absent from the opening frame but comes into view during the shot, mark the
+shot as a **reverse frame-pair candidate**. A forward image-to-video run has no
+character pixels in its first frame from which to preserve identity, so a
+precisely blocked entrance may need to be generated backward from an approved
+frame containing the character and then reversed. Prefer this method when the
+arrival must land on an exact identity, pose, or composition. It is a candidate,
+not a blanket rule: ordinary `first_frame` generation may be sufficient for a
+distant, occluded, or identity-insensitive entrance, while a model-supported
+`references` run may be preferable when visual guidance matters more than exact
+opening composition. Record the decision in the shot notes before writing its
+prompts and JSON.
+
 **Dialogue inventory — do this before writing any prompts.** List every
 spoken line in the source text and assign each line to exactly one shot,
 verbatim. Size speech-bearing shots to the speech (roughly 2–3 spoken words
@@ -51,6 +64,13 @@ Per shot, two self-contained files following `prompt-standards.md`:
   Carry source dialogue **verbatim** into the `Says:` line — never paraphrase
   or trim. If a line doesn't fit the shot, lengthen or split the shot
   (within Stage 4 model limits), not the words.
+
+For a reverse frame-pair candidate, also create or select an approved end image
+showing the character in the intended final composition. Write the video prompt
+in **generation direction**: begin from that character-present image and
+describe the character moving backward out of frame until the empty opening
+image is reached. The runner reverses the generated clip for editorial playback.
+Do not include native generated audio; reversed shots use postproduction audio.
 Plus `style-guide.txt` — shared style + character bible (reference material;
 individual prompts must still be self-contained).
 Plus, when characters/sets recur, create one **reference anchor prompt per
@@ -78,6 +98,12 @@ string works when run from the repo root.
 Declare recurring visual objects in `project.assets` and bind each one only to
 relevant shots through `start_image.assets`. Use explicit visibility and
 shot-specific notes. Do not infer bindings from character ownership.
+
+For each selected reverse frame-pair shot, set
+`video.input_mode: "reverse_frame_pair"`, keep `video.start_image` as the
+forward opening frame, and set `video.end_image` to the character-present
+forward final frame. Set `video.audio: false`; dialogue, ambience, and effects
+must be mixed after reversal. Verify both endpoint images before rendering.
 
 ## Stage 4 — Verify capabilities and pricing LIVE
 

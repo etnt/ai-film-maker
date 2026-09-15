@@ -66,6 +66,29 @@ Duration: [4 / 6 / 8] seconds.
    duration for exactly this check. A line that won't fit its clip means the
    duration is wrong, not the words.
 
+### Reverse frame-pair prompts for entrances and reveals
+
+Flag a shot for review when a recurring character is absent in the opening
+frame and enters or is revealed during the shot. If exact identity and final
+blocking are important, use `video.input_mode: "reverse_frame_pair"` with an
+approved character-present `video.end_image`.
+
+The prompt describes the **backward generation**, not the final playback:
+
+- Begin from the supplied character-present frame.
+- Describe the character moving backward out of view through ordinary motion
+   and occlusion until the supplied empty frame is reached.
+- Preserve stationary subjects, set geometry, lighting, and camera position.
+- End on the exact supplied last frame; prohibit dissolving, morphing,
+   shrinking, duplication, or erasure when those shortcuts are plausible.
+- Set `video.audio: false`. Reversing model-native audio is not production
+   usable; add dialogue, ambience, and effects in postproduction.
+
+After generation, the runner reverses the downloaded video, producing the
+intended forward entrance or reveal. This is a targeted continuity technique,
+not a default for every entrance; use normal forward generation when exact
+identity and endpoint composition are not at risk.
+
 ## Reference-image identity locking (default for character/set continuity)
 
 Text descriptions alone do not lock a face — two independent generations of
