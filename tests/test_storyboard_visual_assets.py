@@ -354,9 +354,13 @@ class StoryboardVisualAssetTests(unittest.TestCase):
         self.assertIn("Uses the shot image and bound assets as visual guidance", page)
         self.assertIn("Generates from the chosen end image back to the start image", page)
         self.assertIn('aria-label="About video models"', page)
+        self.assertIn('aria-label="About start images"', page)
         self.assertIn('aria-label="About end images"', page)
         self.assertIn(".help-popover-panel { position: fixed", page)
         self.assertIn('value="reverse_frame_pair" disabled', page)
+        self.assertIn('class="video-start-image-select"', page)
+        self.assertIn('data-action="update-video-start-image"', page)
+        self.assertIn("payload.start_image", page)
         self.assertIn('class="video-end-image-select"', page)
         self.assertIn('data-action="update-video-end-image"', page)
         self.assertIn("payload.end_image", page)
@@ -395,8 +399,12 @@ class StoryboardVisualAssetTests(unittest.TestCase):
         page = (deck / "shot-01.html").read_text(encoding="utf-8")
         self.assertIn('value="reverse_frame_pair" selected', page)
         self.assertIn(
+            'value="Project/images/empty.png" selected', page
+        )
+        self.assertIn(
             'value="Project/images/character-present.png" selected', page
         )
+        self.assertIn(">Save start image</button>", page)
         self.assertIn(">Save end image</button>", page)
         self.assertIn("Input mode:</strong> Reverse Frame Pair", page)
         self.assertIn("Forward start", page)

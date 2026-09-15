@@ -290,6 +290,10 @@ shotActionButtons.forEach((button) => button.addEventListener('click', async () 
         const controls = button.closest('.video-render-control');
         payload.end_image = controls.querySelector('.video-end-image-select').value;
     }}
+    if (button.dataset.action === 'update-video-start-image') {{
+        const controls = button.closest('.video-render-control');
+        payload.start_image = controls.querySelector('.video-start-image-select').value;
+    }}
     if (button.dataset.action === 'approve-sound-candidate') {{
         const candidate = button.closest('.sound-candidate');
         const request = button.closest('.sound-request');
@@ -782,6 +786,7 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
                 f'{html.escape(label)} ({html.escape(model)})'
                 f'{html.escape(duration_note)}</option>'
             )
+        configured_start_image = video_cfg.get("start_image", "")
         configured_end_image = video_cfg.get("end_image", "")
         image_root = deck_dir.parent / "images"
         image_paths = sorted(
@@ -795,6 +800,16 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
             for path in image_paths
             if path.resolve().is_relative_to(base.resolve())
         }
+        start_image_options = []
+        if not configured_start_image:
+            start_image_options.append(
+                '<option value="" selected disabled>Choose a start image</option>'
+            )
+        elif configured_start_image not in image_values:
+            start_image_options.append(
+                f'<option value="{html.escape(str(configured_start_image), quote=True)}" selected>'
+                f'{html.escape(str(configured_start_image))} (missing)</option>'
+            )
         end_image_options = [
             f'<option value=""{" selected" if not configured_end_image else ""}>'
             'No end image</option>'
@@ -806,6 +821,11 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
             )
         for image_value, image_path in image_values.items():
             image_label = image_path.relative_to(deck_dir.parent).as_posix()
+            start_image_options.append(
+                f'<option value="{html.escape(image_value, quote=True)}"'
+                f'{" selected" if image_value == configured_start_image else ""}>'
+                f'{html.escape(image_label)}</option>'
+            )
             end_image_options.append(
                 f'<option value="{html.escape(image_value, quote=True)}"'
                 f'{" selected" if image_value == configured_end_image else ""}>'
@@ -823,6 +843,10 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
                 ("Visual references", "Uses the shot image and bound assets as visual guidance, but does not lock the opening frame. Available only on supported models."),
                 ("Reverse frame pair", "Generates from the chosen end image back to the start image, then reverses the result. This can make an exact final composition easier to reach."),
             ),
+        )
+        start_image_help = deck_help(
+            "start images",
+            "Selects the forward opening frame. In Reverse frame pair mode, the generator receives it as the last frame before Studio reverses the video.",
         )
         end_image_help = deck_help(
             "end images",
@@ -846,6 +870,11 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
             f'<option value="reverse_frame_pair"{" selected" if shot.get("video", {}).get("input_mode") == "reverse_frame_pair" else ""}'
             f'{"" if shot.get("video", {}).get("end_image") else " disabled"}>'
             'Reverse frame pair</option></select></div>'
+            '<div class="video-control-field">'
+            f'<span class="video-control-label"><label for="video-start-image">Start image</label> {start_image_help}</span>'
+            '<select id="video-start-image" class="video-start-image-select">'
+            f'{"".join(start_image_options)}</select></div>'
+            f'{button_markup("update-video-start-image", "Save start image")}'
             '<div class="video-control-field">'
             f'<span class="video-control-label"><label for="video-end-image">End image</label> {end_image_help}</span>'
             '<select id="video-end-image" class="video-end-image-select">'

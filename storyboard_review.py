@@ -607,12 +607,14 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                      motion_file: str | None = None,
                      reference_prompt: str | None = None,
                      aspect_ratio: str | None = None,
+                     start_image: str | None = None,
                      end_image: str | None = None,
                      video_prompt: str | None = None) -> dict[str, Any]:
         flag = STUDIO_ACTION_FLAGS.get(action)
         if flag is None and action not in {
             "approve-sound-candidate", "approve-visual-asset-candidate",
-            "update-visual-asset", "update-video-prompt", "update-video-end-image",
+            "update-visual-asset", "update-video-prompt",
+            "update-video-start-image", "update-video-end-image",
             "use-previous-final-frame", "generate-reference-motion",
             "save-reference-frame", "create-reference-image",
             "remove-reference-image"}:
@@ -643,6 +645,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         reference_motion: dict[str, Any] | None = None
         reference_update: dict[str, Any] | None = None
         video_prompt_update: tuple[Path, str] | None = None
+        video_start_image_update: str | None = None
         video_end_image_update: str | None = None
         if shot_id is not None:
             if not isinstance(shot_id, str) or not shot_id:
@@ -681,7 +684,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 )
         if action in {
             "use-previous-final-frame", "update-video-prompt",
-            "update-video-end-image",
+            "update-video-start-image", "update-video-end-image",
         } \
                 and shot_id is None:
             raise ReviewRequestError(
@@ -710,6 +713,19 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             if not prompt_path.is_relative_to(self.base.resolve()):
                 raise ReviewRequestError(f"unsafe video prompt path for {shot_id}")
             video_prompt_update = (prompt_path, video_prompt.strip() + "\n")
+        elif action == "update-video-start-image":
+            if not isinstance(start_image, str) or not start_image:
+                raise ReviewRequestError("start_image must be a non-empty string")
+            image_path = (self.base / start_image).resolve()
+            if not image_path.is_relative_to(self.base.resolve()):
+                raise ReviewRequestError("unsafe video start image path")
+            if image_path.suffix.lower() not in {
+                ".avif", ".gif", ".jpeg", ".jpg", ".png", ".webp"
+            } or not image_path.is_file():
+                raise ReviewRequestError("video start image must be an existing image")
+            video_start_image_update = image_path.relative_to(
+                self.base.resolve()
+            ).as_posix()
         elif action == "update-video-end-image":
             if not isinstance(end_image, str):
                 raise ReviewRequestError("end_image must be a string")
@@ -941,6 +957,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             "reference_prompt": reference_prompt, "aspect_ratio": aspect_ratio,
             "asset_patch": asset_patch,
             "video_input_mode": video_input_mode,
+            "start_image": start_image,
             "end_image": end_image,
             "video_prompt": (
                 f"[{len(video_prompt)} characters]"
@@ -956,7 +973,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 job["id"], action, flag, shot_id, sound_id, approval,
                 video_model, video_input_mode, asset_id, reference_id, visual_approval,
                 visual_update, frame_timestamp, reference_motion,
-                reference_update, video_prompt_update, video_end_image_update,
+                reference_update, video_prompt_update, video_start_image_update,
+                video_end_image_update,
             ),
             daemon=True,
         ).start()
@@ -974,6 +992,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     reference_motion: dict[str, Any] | None,
                     reference_update: dict[str, Any] | None,
                     video_prompt_update: tuple[Path, str] | None,
+                    video_start_image_update: str | None,
                     video_end_image_update: str | None) -> None:
         if action == "update-video-prompt":
             assert shot_id is not None and video_prompt_update is not None
@@ -1072,6 +1091,30 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                             storyboard, self.base, self.deck_dir, self.selected,
                             review_token=self.review_token,
                         )
+            except Exception as exc:
+                output = str(exc)
+                status = "failed"
+            self.finish_action(job_id, action, status, output)
+            return
+        if action == "update-video-start-image":
+            assert shot_id is not None and video_start_image_update is not None
+            try:
+                with self.render_lock:
+                    storyboard = json.loads(
+                        self.storyboard_path.read_text(encoding="utf-8")
+                    )
+                    shot = next(
+                        item for item in storyboard["shots"]
+                        if item.get("id") == shot_id
+                    )
+                    shot.setdefault("video", {})["start_image"] = video_start_image_update
+                    atomic_write_storyboard(self.storyboard_path, storyboard)
+                    self.render_deck(
+                        storyboard, self.base, self.deck_dir, self.selected,
+                        review_token=self.review_token,
+                    )
+                output = f"Video start image saved: {video_start_image_update}"
+                status = "succeeded"
             except Exception as exc:
                 output = str(exc)
                 status = "failed"
@@ -1326,7 +1369,8 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                             "asset_id", "reference_id", "asset_patch",
                             "frame_timestamp", "source_image",
                             "motion_prompt", "motion_file", "reference_prompt",
-                            "aspect_ratio", "end_image", "video_prompt"
+                            "aspect_ratio", "start_image", "end_image",
+                            "video_prompt"
                         } \
                         or not isinstance(payload["action"], str) \
                         or ("shot_id" in payload
@@ -1357,6 +1401,8 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                             and not isinstance(payload["reference_prompt"], str)) \
                         or ("aspect_ratio" in payload
                             and not isinstance(payload["aspect_ratio"], str)) \
+                        or ("start_image" in payload
+                            and not isinstance(payload["start_image"], str)) \
                         or ("end_image" in payload
                             and not isinstance(payload["end_image"], str)) \
                         or ("video_prompt" in payload
@@ -1384,6 +1430,7 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                     motion_file=payload.get("motion_file"),
                     reference_prompt=payload.get("reference_prompt"),
                     aspect_ratio=payload.get("aspect_ratio"),
+                    start_image=payload.get("start_image"),
                     end_image=payload.get("end_image"),
                     video_prompt=payload.get("video_prompt"),
                 )

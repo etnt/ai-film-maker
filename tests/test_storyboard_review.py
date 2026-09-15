@@ -491,6 +491,53 @@ class StoryboardReviewTests(unittest.TestCase):
         render_deck.assert_called_once()
         server.server_close()
 
+    def test_update_video_start_image_saves_selected_image(self) -> None:
+        start_image = self.project / "images" / "shot-01-start.png"
+        start_image.parent.mkdir(parents=True)
+        start_image.write_bytes(b"image")
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        render_deck = mock.Mock(side_effect=lambda *args, **kwargs: completed.set())
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=render_deck, token="test-token",
+        )
+
+        server.start_action(
+            "update-video-start-image", shot_id="shot-01",
+            start_image="Project/images/shot-01-start.png",
+        )
+        self.assertTrue(completed.wait(1))
+
+        saved = json.loads(self.storyboard_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            saved["shots"][0]["video"]["start_image"],
+            "Project/images/shot-01-start.png",
+        )
+        render_deck.assert_called_once()
+        server.server_close()
+
+    def test_update_video_start_image_rejects_unsafe_or_missing_files(self) -> None:
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(), token="test-token",
+        )
+
+        with self.assertRaisesRegex(ReviewRequestError, "unsafe"):
+            server.start_action(
+                "update-video-start-image", shot_id="shot-01",
+                start_image="../outside.png",
+            )
+        with self.assertRaisesRegex(ReviewRequestError, "existing image"):
+            server.start_action(
+                "update-video-start-image", shot_id="shot-01",
+                start_image="Project/images/missing.png",
+            )
+        server.server_close()
+
     def test_update_video_end_image_rejects_unsafe_or_missing_files(self) -> None:
         self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
         server = StoryboardReviewServer(

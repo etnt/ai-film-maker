@@ -1,9 +1,10 @@
 # AI Film Maker
 
-Two Python scripts that generate video clips via the
-[OpenRouter video-generation API](https://openrouter.ai/docs/guides/overview/multimodal/video-generation).
-They are **model-agnostic** — pass any OpenRouter video model slug with `-m`
-(e.g. `minimax/hailuo-3`, `bytedance/seedance-2.0`).
+Python command-line tools that generate images and video clips via OpenRouter.
+They are **model-agnostic** — pass an OpenRouter model slug with `-m`.
+
+- **`generate_image.py`** — generates or edits a single image from a prompt,
+  with optional source/reference images.
 
 - **`generate_video.py`** — generates a single clip: submits an async generation
   job (text-to-video or image-to-video with a start image), polls until finished,
@@ -508,6 +509,28 @@ storyboard atomically, and reloads the video in place. The server binds only to
 
 <a href="screenshots/interactive-review-1.jpeg"><img src="screenshots/interactive-review-1.jpeg" alt="Interactive Review screenshot" width="19%"></a>
 <a href="screenshots/interactive-review-2.jpeg"><img src="screenshots/interactive-review-2.jpeg" alt="Interactive Review screenshot" width="19%"></a>
+
+
+## Single image: `generate_image.py`
+
+```bash
+# Text-to-image
+python3 generate_image.py -p "A brass airlock, cinematic light" -o airlock.png
+
+# Image edit using a prompt file and source image
+python3 generate_image.py \
+  -f Deathworld/prompts/shot-02-reverse-start-image.txt \
+  -i Deathworld/images/shot-03.png \
+  -o Deathworld/images/candidates/shot-02-reverse-start-candidate-02.png \
+  --aspect-ratio 16:9 --quality medium
+
+# Inspect the payload without submitting or requiring an API key
+python3 generate_image.py -f edit.txt -i source.png -o candidate.png --dry-run
+```
+
+Repeat `-i` to supply multiple references. The default model is
+`openai/gpt-image-2`; override it with `-m`. Existing outputs are protected by
+default, and can only be replaced by passing `--force`.
 
 
 ## Single clip: `generate_video.py`
