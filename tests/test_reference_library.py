@@ -5,6 +5,7 @@ from pathlib import Path
 from reference_library import (
     ReferenceLibraryError,
     add_reference,
+    add_reference_image,
     reference_usages,
     remove_reference,
 )
@@ -56,6 +57,30 @@ class ReferenceLibraryTests(unittest.TestCase):
         self.assertTrue(any("shots" in usage for usage in usages))
         with self.assertRaisesRegex(ReferenceLibraryError, "still used"):
             remove_reference(self.storyboard, "room")
+
+    def test_adds_uploaded_reference_with_project_local_path(self) -> None:
+        updated, output_path = add_reference_image(
+            self.storyboard, reference_id="new_room",
+            aspect_ratio="4:3", image_suffix=".WEBP",
+            base=self.base, project_dir=self.project,
+        )
+
+        reference = updated["project"]["reference_images"]["new_room"]
+        self.assertEqual(reference, {
+            "output_file": "Project/images/ref-new_room.webp",
+            "aspect_ratio": "4:3",
+            "source": "uploaded",
+        })
+        self.assertEqual(output_path, self.project / "images" / "ref-new_room.webp")
+        self.assertNotIn("new_room", self.storyboard["project"]["reference_images"])
+
+    def test_uploaded_reference_rejects_unsupported_image_type(self) -> None:
+        with self.assertRaisesRegex(ReferenceLibraryError, "type is unsupported"):
+            add_reference_image(
+                self.storyboard, reference_id="new_room",
+                aspect_ratio="16:9", image_suffix=".svg",
+                base=self.base, project_dir=self.project,
+            )
 
     def test_removes_unused_definition_without_deleting_files(self) -> None:
         updated = remove_reference(self.storyboard, "unused")

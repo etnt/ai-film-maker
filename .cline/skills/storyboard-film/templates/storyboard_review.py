@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import copy
 import hashlib
 import json
@@ -30,6 +32,7 @@ from foley_approval import (
 from reference_library import (
     ReferenceLibraryError,
     add_reference,
+    add_reference_image,
     remove_reference,
 )
 from reference_motion import (
@@ -58,7 +61,8 @@ from visual_asset_manager import (
     approve_visual_asset_candidate,
 )
 
-MAX_REQUEST_BYTES = 64 * 1024
+MAX_REFERENCE_IMAGE_BYTES = 16 * 1024 * 1024
+MAX_REQUEST_BYTES = 23 * 1024 * 1024
 MAX_ACTION_OUTPUT = 64 * 1024
 MAX_LOGGED_OUTPUT = 8 * 1024
 MAX_VIDEO_PROMPT_CHARS = 50_000
@@ -78,6 +82,34 @@ VIDEO_RENDER_PROFILES = {
     "kwaivgi/kling-v3.0-std": {"resolution": "720p", "durations": range(3, 16)},
     "google/veo-3.1-fast": {"resolution": "720p", "durations": (4, 6, 8)},
 }
+
+REFERENCE_IMAGE_DATA_TYPES = {
+    "image/avif": (".avif", lambda value: len(value) >= 12 and value[4:8] == b"ftyp"
+                   and value[8:12] in {b"avif", b"avis"}),
+    "image/gif": (".gif", lambda value: value.startswith((b"GIF87a", b"GIF89a"))),
+    "image/jpeg": (".jpg", lambda value: value.startswith(b"\xff\xd8\xff")),
+    "image/png": (".png", lambda value: value.startswith(b"\x89PNG\r\n\x1a\n")),
+    "image/webp": (".webp", lambda value: len(value) >= 12
+                    and value.startswith(b"RIFF") and value[8:12] == b"WEBP"),
+}
+
+
+def decode_reference_image(value: object) -> tuple[bytes, str]:
+    if not isinstance(value, str):
+        raise ReviewRequestError("reference image data must be a string")
+    match = re.fullmatch(r"data:([^;,]+);base64,([A-Za-z0-9+/=]+)", value)
+    if match is None or match.group(1) not in REFERENCE_IMAGE_DATA_TYPES:
+        raise ReviewRequestError("reference image must be PNG, JPEG, WebP, GIF, or AVIF")
+    try:
+        image_bytes = base64.b64decode(match.group(2), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ReviewRequestError("reference image data is invalid") from exc
+    if not image_bytes or len(image_bytes) > MAX_REFERENCE_IMAGE_BYTES:
+        raise ReviewRequestError("reference image must be between 1 byte and 16 MB")
+    suffix, signature_matches = REFERENCE_IMAGE_DATA_TYPES[match.group(1)]
+    if not signature_matches(image_bytes):
+        raise ReviewRequestError("reference image data does not match its media type")
+    return image_bytes, suffix
 PATCH_FIELDS = frozenset({
     "start_seconds",
     "end_seconds",
@@ -336,6 +368,20 @@ def atomic_write_text(path: Path, value: str) -> None:
     temporary = path.with_name(path.name + ".part")
     try:
         with temporary.open("w", encoding="utf-8") as stream:
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def atomic_write_bytes(path: Path, value: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".part")
+    try:
+        with temporary.open("wb") as stream:
             stream.write(value)
             stream.flush()
             os.fsync(stream.fileno())
@@ -606,6 +652,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                      motion_prompt: str | None = None,
                      motion_file: str | None = None,
                      reference_prompt: str | None = None,
+                     reference_image_data: str | None = None,
                      aspect_ratio: str | None = None,
                      start_image: str | None = None,
                      end_image: str | None = None,
@@ -617,7 +664,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             "update-video-start-image", "update-video-end-image",
             "use-previous-final-frame", "generate-reference-motion",
             "save-reference-frame", "create-reference-image",
-            "remove-reference-image"}:
+            "add-reference-image", "remove-reference-image"}:
             raise ReviewRequestError(f"unknown studio action: {action}")
         if video_model is not None:
             if action not in {"render-clips", "dry-run-clips"}:
@@ -742,7 +789,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 ).as_posix()
             else:
                 video_end_image_update = ""
-        elif action in {"create-reference-image", "remove-reference-image"}:
+        elif action in {"create-reference-image", "add-reference-image",
+                "remove-reference-image"}:
             if not isinstance(reference_id, str) or not reference_id:
                 raise ReviewRequestError(f"{action} requires reference_id")
             try:
@@ -764,8 +812,23 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                         "prompt_path": prompt_path,
                         "prompt": reference_prompt.strip(),
                     }
+                elif action == "add-reference-image":
+                    image_bytes, image_suffix = decode_reference_image(
+                        reference_image_data
+                    )
+                    updated, output_path = add_reference_image(
+                        storyboard, reference_id=reference_id,
+                        aspect_ratio=aspect_ratio, image_suffix=image_suffix,
+                        base=self.base, project_dir=self.storyboard_path.parent,
+                    )
+                    reference_update = {
+                        "storyboard": updated,
+                        "output_path": output_path,
+                        "image_bytes": image_bytes,
+                    }
                 else:
-                    if reference_prompt is not None or aspect_ratio is not None:
+                    if reference_prompt is not None or reference_image_data is not None \
+                            or aspect_ratio is not None:
                         raise ReviewRequestError(
                             "reference creation fields require create-reference-image"
                         )
@@ -925,7 +988,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             sound_id, asset_id, reference_id, candidate_file,
             trim_start, trim_end, reviewer, asset_patch,
             source_image, motion_prompt, motion_file,
-            reference_prompt, aspect_ratio, video_prompt)):
+            reference_prompt, reference_image_data, aspect_ratio, video_prompt)):
             raise ReviewRequestError(
                 "sound candidate fields require a sound candidate action"
             )
@@ -955,6 +1018,10 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             "frame_timestamp": frame_timestamp, "source_image": source_image,
             "motion_prompt": motion_prompt, "motion_file": motion_file,
             "reference_prompt": reference_prompt, "aspect_ratio": aspect_ratio,
+            "reference_image_data": (
+                f"[{len(reference_image_data)} characters]"
+                if reference_image_data is not None else None
+            ),
             "asset_patch": asset_patch,
             "video_input_mode": video_input_mode,
             "start_image": start_image,
@@ -1014,7 +1081,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 status = "failed"
             self.finish_action(job_id, action, status, output)
             return
-        if action in {"create-reference-image", "remove-reference-image"}:
+        if action in {"create-reference-image", "add-reference-image",
+                  "remove-reference-image"}:
             assert reference_id is not None and reference_update is not None
             try:
                 with self.render_lock:
@@ -1023,6 +1091,11 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                         atomic_write_text(
                             reference_update["prompt_path"],
                             reference_update["prompt"] + "\n",
+                        )
+                    elif action == "add-reference-image":
+                        atomic_write_bytes(
+                            reference_update["output_path"],
+                            reference_update["image_bytes"],
                         )
                     atomic_write_storyboard(self.storyboard_path, updated)
                 if action == "create-reference-image":
@@ -1043,6 +1116,9 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     )
                     output = result.stdout[-MAX_ACTION_OUTPUT:]
                     status = "succeeded" if result.returncode == 0 else "failed"
+                elif action == "add-reference-image":
+                    output = f"Reference image added: {reference_id}"
+                    status = "succeeded"
                 else:
                     output = (
                         f"Reference removed from library: {reference_id}. "
@@ -1369,7 +1445,8 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                             "asset_id", "reference_id", "asset_patch",
                             "frame_timestamp", "source_image",
                             "motion_prompt", "motion_file", "reference_prompt",
-                            "aspect_ratio", "start_image", "end_image",
+                            "reference_image_data", "aspect_ratio",
+                            "start_image", "end_image",
                             "video_prompt"
                         } \
                         or not isinstance(payload["action"], str) \
@@ -1399,6 +1476,8 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                             and not isinstance(payload["motion_file"], str)) \
                         or ("reference_prompt" in payload
                             and not isinstance(payload["reference_prompt"], str)) \
+                        or ("reference_image_data" in payload
+                            and not isinstance(payload["reference_image_data"], str)) \
                         or ("aspect_ratio" in payload
                             and not isinstance(payload["aspect_ratio"], str)) \
                         or ("start_image" in payload
@@ -1429,6 +1508,7 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                     motion_prompt=payload.get("motion_prompt"),
                     motion_file=payload.get("motion_file"),
                     reference_prompt=payload.get("reference_prompt"),
+                    reference_image_data=payload.get("reference_image_data"),
                     aspect_ratio=payload.get("aspect_ratio"),
                     start_image=payload.get("start_image"),
                     end_image=payload.get("end_image"),

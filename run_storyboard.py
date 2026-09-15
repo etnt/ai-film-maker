@@ -1728,10 +1728,20 @@ def create_reference_library_page(storyboard: dict, base: Path, deck_dir: Path,
                                 <label class="wide">Image prompt<textarea name="reference_prompt" required maxlength="20000" placeholder="Describe a clean, inspectable canonical reference image."></textarea></label>
                                 <button type="submit">Generate reference</button>
                         </form>
+                        </section>
+                        <section class="create-panel" aria-labelledby="upload-title">
+                            <div><div class="eyebrow">Existing artwork</div><h2 id="upload-title">Add reference image</h2><p>Register an image as a canonical anchor for motion generation.</p></div>
+                            <form id="reference-upload-form">
+                                <label>Reference ID<input name="reference_id" required maxlength="80" pattern="[A-Za-z0-9_-]+" placeholder="engine_room"></label>
+                                <label>Aspect ratio<select name="aspect_ratio">{options}</select></label>
+                                <label class="wide">Image file<input name="reference_image" type="file" required accept="image/png,image/jpeg,image/webp,image/gif,image/avif"></label>
+                                <button type="submit">Add to library</button>
+                            </form>
                 </section>"""
                 script = f"""<script>
 const studioToken = {json.dumps(review_token)};
 const form = document.querySelector('#reference-form');
+                const uploadForm = document.querySelector('#reference-upload-form');
 const buttons = [...document.querySelectorAll('button')];
 const actionButtons = [...document.querySelectorAll('.action-button')];
 const actionPanel = document.querySelector('.action-panel');
@@ -1801,6 +1811,23 @@ form.addEventListener('submit', event => {{
     if (!confirm('Generate one paid canonical reference image with OpenRouter?')) return;
     const data = new FormData(form);
     submitAction({{action: 'create-reference-image', reference_id: data.get('reference_id'), reference_prompt: data.get('reference_prompt'), aspect_ratio: data.get('aspect_ratio')}}, 'Generating canonical reference...');
+}});
+uploadForm.addEventListener('submit', async event => {{
+    event.preventDefault();
+    const data = new FormData(uploadForm);
+    const image = data.get('reference_image');
+    if (!(image instanceof File) || !image.size) return;
+    if (image.size > 16 * 1024 * 1024) {{
+        status.textContent = 'Reference images must be 16 MB or smaller.';
+        return;
+    }}
+    const referenceImageData = await new Promise((resolve, reject) => {{
+        const reader = new FileReader();
+        reader.addEventListener('load', () => resolve(reader.result));
+        reader.addEventListener('error', () => reject(new Error('Could not read the selected image.')));
+        reader.readAsDataURL(image);
+    }});
+    submitAction({{action: 'add-reference-image', reference_id: data.get('reference_id'), reference_image_data: referenceImageData, aspect_ratio: data.get('aspect_ratio')}}, 'Adding reference image...');
 }});
 actionButtons.forEach(button => button.addEventListener('click', () => {{
     if (button.dataset.confirm === 'true' &&

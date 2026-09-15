@@ -1,3 +1,4 @@
+import base64
 import json
 import hashlib
 import io
@@ -651,6 +652,35 @@ class StoryboardReviewTests(unittest.TestCase):
         persisted = json.loads(self.storyboard_path.read_text(encoding="utf-8"))
         self.assertNotIn("unused", persisted["project"]["reference_images"])
         self.assertIn("retained", server.action_status()["output"])
+        server.server_close()
+
+    def test_add_reference_image_persists_uploaded_canonical(self) -> None:
+        self.storyboard["project"] = {"reference_images": {}}
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token",
+        )
+        image_bytes = b"\x89PNG\r\n\x1a\nreference"
+        image_data = "data:image/png;base64," + base64.b64encode(image_bytes).decode()
+
+        server.start_action(
+            "add-reference-image", reference_id="new_room",
+            reference_image_data=image_data, aspect_ratio="16:9",
+        )
+        self.assertTrue(completed.wait(1))
+
+        persisted = json.loads(self.storyboard_path.read_text(encoding="utf-8"))
+        reference = persisted["project"]["reference_images"]["new_room"]
+        self.assertEqual(reference["output_file"], "Project/images/ref-new_room.png")
+        self.assertEqual(reference["source"], "uploaded")
+        self.assertEqual(
+            (self.project / "images" / "ref-new_room.png").read_bytes(), image_bytes
+        )
+        self.assertEqual(server.action_status()["status"], "succeeded")
         server.server_close()
 
     def test_visual_asset_approval_targets_configured_canonical(self) -> None:
