@@ -461,6 +461,56 @@ class StoryboardReviewTests(unittest.TestCase):
             )
         server.server_close()
 
+    def test_update_video_end_image_saves_endpoint_and_enables_reverse_mode(self) -> None:
+        end_image = self.project / "images" / "shot-01-end.png"
+        end_image.parent.mkdir(parents=True)
+        end_image.write_bytes(b"image")
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        render_deck = mock.Mock(side_effect=lambda *args, **kwargs: completed.set())
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=render_deck, token="test-token",
+        )
+
+        server.start_action(
+            "update-video-end-image", shot_id="shot-01",
+            end_image="Project/images/shot-01-end.png",
+        )
+        self.assertTrue(completed.wait(1))
+
+        saved = json.loads(self.storyboard_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            saved["shots"][0]["video"]["end_image"],
+            "Project/images/shot-01-end.png",
+        )
+        self.assertEqual(
+            saved["shots"][0]["video"]["input_mode"], "reverse_frame_pair"
+        )
+        render_deck.assert_called_once()
+        server.server_close()
+
+    def test_update_video_end_image_rejects_unsafe_or_missing_files(self) -> None:
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(), token="test-token",
+        )
+
+        with self.assertRaisesRegex(ReviewRequestError, "unsafe"):
+            server.start_action(
+                "update-video-end-image", shot_id="shot-01",
+                end_image="../outside.png",
+            )
+        with self.assertRaisesRegex(ReviewRequestError, "existing image"):
+            server.start_action(
+                "update-video-end-image", shot_id="shot-01",
+                end_image="Project/images/missing.png",
+            )
+        server.server_close()
+
     def test_visual_asset_candidate_action_uses_isolated_runner_command(self) -> None:
         self.storyboard["project"] = {
             "reference_images": {
@@ -890,6 +940,9 @@ class StoryboardReviewTests(unittest.TestCase):
 
     def test_studio_clip_dry_run_displays_command_without_refresh(self) -> None:
         self.storyboard["shots"][0]["video"]["duration"] = 8
+        self.storyboard["shots"][0]["video"]["end_image"] = (
+            "Project/images/shot-01-end.png"
+        )
         self.storyboard_path.write_text(
             json.dumps(self.storyboard), encoding="utf-8"
         )
@@ -916,6 +969,7 @@ class StoryboardReviewTests(unittest.TestCase):
                 "dry-run-clips",
                 shot_id="shot-01",
                 video_model="minimax/hailuo-3",
+                video_input_mode="reverse_frame_pair",
             )
             self.assertTrue(completed.wait(1))
 
@@ -923,6 +977,8 @@ class StoryboardReviewTests(unittest.TestCase):
         self.assertEqual(job["action"], "dry-run-clips")
         self.assertIn("--clips-only", command)
         self.assertIn("--dry-run", command)
+        self.assertIn("--video-input-mode", command)
+        self.assertIn("reverse_frame_pair", command)
         self.assertEqual(command[-2:], ["--shots", "shot-01"])
         render_deck.assert_not_called()
         server.server_close()

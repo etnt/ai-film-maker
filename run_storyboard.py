@@ -43,6 +43,7 @@ import mimetypes
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -281,8 +282,13 @@ shotActionButtons.forEach((button) => button.addEventListener('click', async () 
         ...(button.dataset.soundId ? {{sound_id: button.dataset.soundId}} : {{}}),
     }};
     if (['render-clips', 'dry-run-clips'].includes(button.dataset.action)) {{
-        payload.video_model = button.closest('.video-render-control')
-            .querySelector('.video-model-select').value;
+        const controls = button.closest('.video-render-control');
+        payload.video_model = controls.querySelector('.video-model-select').value;
+        payload.video_input_mode = controls.querySelector('.video-input-mode-select').value;
+    }}
+    if (button.dataset.action === 'update-video-end-image') {{
+        const controls = button.closest('.video-render-control');
+        payload.end_image = controls.querySelector('.video-end-image-select').value;
     }}
     if (button.dataset.action === 'approve-sound-candidate') {{
         const candidate = button.closest('.sound-candidate');
@@ -575,6 +581,23 @@ def _studio_shot_state(shot: dict, base: Path) -> dict[str, object]:
     }
 
 
+def deck_help(topic: str, description: str,
+              terms: tuple[tuple[str, str], ...] = ()) -> str:
+    term_markup = "".join(
+        f'<dt>{html.escape(term)}</dt><dd>{html.escape(explanation)}</dd>'
+        for term, explanation in terms
+    )
+    details = f'<dl>{term_markup}</dl>' if term_markup else ""
+    return (
+        '<details class="help-popover">'
+        f'<summary aria-label="About {html.escape(topic, quote=True)}" '
+        f'title="About {html.escape(topic, quote=True)}">&#9432;</summary>'
+        '<div class="help-popover-panel" role="note">'
+        f'<strong>{html.escape(topic.title())}</strong>'
+        f'<p>{html.escape(description)}</p>{details}</div></details>'
+    )
+
+
 def deck_shot_actions(shot: dict, state: dict[str, object],
                       previous_shot: dict | None,
                       review_token: str | None, base: Path,
@@ -738,8 +761,9 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
     if int(state["dialogue_ready"]) < int(state["dialogue_total"]):
         button("generate-dialogue", "Generate voice")
     if shot.get("video", {}).get("output_file"):
-        configured_model = shot.get("video", {}).get("model")
-        configured_duration = shot.get("video", {}).get("duration")
+        video_cfg = shot.get("video", {})
+        configured_model = video_cfg.get("model")
+        configured_duration = video_cfg.get("duration")
         video_models = (
             ("minimax/hailuo-3", "Hailuo 3", range(5, 16)),
             ("kwaivgi/kling-v3.0-std", "Kling 3.0 Standard", range(3, 16)),
@@ -758,9 +782,75 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
                 f'{html.escape(label)} ({html.escape(model)})'
                 f'{html.escape(duration_note)}</option>'
             )
+        configured_end_image = video_cfg.get("end_image", "")
+        image_root = deck_dir.parent / "images"
+        image_paths = sorted(
+            path for path in image_root.rglob("*")
+            if path.is_file() and path.suffix.lower() in {
+                ".avif", ".gif", ".jpeg", ".jpg", ".png", ".webp"
+            }
+        ) if image_root.is_dir() else []
+        image_values = {
+            path.resolve().relative_to(base.resolve()).as_posix(): path
+            for path in image_paths
+            if path.resolve().is_relative_to(base.resolve())
+        }
+        end_image_options = [
+            f'<option value=""{" selected" if not configured_end_image else ""}>'
+            'No end image</option>'
+        ]
+        if configured_end_image and configured_end_image not in image_values:
+            end_image_options.append(
+                f'<option value="{html.escape(str(configured_end_image), quote=True)}" selected>'
+                f'{html.escape(str(configured_end_image))} (missing)</option>'
+            )
+        for image_value, image_path in image_values.items():
+            image_label = image_path.relative_to(deck_dir.parent).as_posix()
+            end_image_options.append(
+                f'<option value="{html.escape(image_value, quote=True)}"'
+                f'{" selected" if image_value == configured_end_image else ""}>'
+                f'{html.escape(image_label)}</option>'
+            )
+        model_help = deck_help(
+            "video models",
+            "Chooses the generator used for this shot. Unavailable options do not support the shot's configured duration.",
+        )
+        input_mode_help = deck_help(
+            "input modes",
+            "Controls how images constrain the generated motion.",
+            (
+                ("Exact first frame", "Uses the shot image as the exact opening frame, then generates forward."),
+                ("Visual references", "Uses the shot image and bound assets as visual guidance, but does not lock the opening frame. Available only on supported models."),
+                ("Reverse frame pair", "Generates from the chosen end image back to the start image, then reverses the result. This can make an exact final composition easier to reach."),
+            ),
+        )
+        end_image_help = deck_help(
+            "end images",
+            "Selects the forward final frame used by Reverse frame pair. Save end image stores the selection without rendering.",
+        )
+        render_help = deck_help(
+            "render commands",
+            "Render video runs the paid generation request. Dry run prints the exact commands without generating or replacing media.",
+        )
         actions.append(
-            '<div class="video-render-control"><label>Video model '
-            f'<select class="video-model-select">{"".join(options)}</select></label>'
+            '<div class="video-render-control"><div class="video-control-field">'
+            f'<span class="video-control-label"><label for="video-model">Video model</label> {model_help}</span>'
+            f'<select id="video-model" class="video-model-select">{"".join(options)}</select></div>'
+            '<div class="video-control-field">'
+            f'<span class="video-control-label"><label for="video-input-mode">Input mode</label> {input_mode_help}</span>'
+            '<select id="video-input-mode" class="video-input-mode-select">'
+            f'<option value="first_frame"{" selected" if shot.get("video", {}).get("input_mode", "first_frame") == "first_frame" else ""}>'
+            'Exact first frame</option>'
+            f'<option value="references"{" selected" if shot.get("video", {}).get("input_mode") == "references" else ""}>'
+            'Visual references</option>'
+            f'<option value="reverse_frame_pair"{" selected" if shot.get("video", {}).get("input_mode") == "reverse_frame_pair" else ""}'
+            f'{"" if shot.get("video", {}).get("end_image") else " disabled"}>'
+            'Reverse frame pair</option></select></div>'
+            '<div class="video-control-field">'
+            f'<span class="video-control-label"><label for="video-end-image">End image</label> {end_image_help}</span>'
+            '<select id="video-end-image" class="video-end-image-select">'
+            f'{"".join(end_image_options)}</select></div>'
+            f'{button_markup("update-video-end-image", "Save end image")}'
             f'{button_markup(
                 "render-clips",
                 "Regenerate raw clip" if state["clip"] else "Render video",
@@ -771,7 +861,7 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
                     if state["clip"] else None
                 ),
             )}'
-            f'{button_markup("dry-run-clips", "Dry run")}</div>'
+            f'{button_markup("dry-run-clips", "Dry run")}{render_help}</div>'
         )
     if not state["mix"] and audio.get("mix_file"):
         button(
@@ -799,7 +889,9 @@ def deck_shot_actions(shot: dict, state: dict[str, object],
     )
     return (
         '<section class="shot-actions" aria-labelledby="shot-actions-title">'
-        '<div><h2 id="shot-actions-title">Shot actions</h2>'
+        '<div><div class="section-title-row"><h2 id="shot-actions-title">Shot actions</h2>'
+        f'{deck_help("shot actions", "Runs generation and assembly tasks for this shot only. Completed outputs are reused unless an action explicitly says it will replace them.")}'
+        '</div>'
         '<p>Run this shot only. Existing outputs are reused unless you choose to regenerate them.</p></div>'
         f'{sounds}<div class="shot-action-buttons">{"".join(actions)}</div>'
         '<span id="shot-action-status" class="shot-action-status" aria-live="polite">'
@@ -1337,10 +1429,27 @@ def _deck_video_references(shot: dict, project: dict, base: Path,
                 "image": start_image,
                 "role": (
                     "Storyboard start-image guidance."
-                    if input_mode == "references" else "Exact first frame."
+                    if input_mode == "references" else
+                    "Forward start; supplied as the generated last frame."
+                    if input_mode == "reverse_frame_pair" else
+                    "Exact first frame."
                 ),
             },
-            "Visual reference" if input_mode == "references" else "Frame image",
+            "Visual reference" if input_mode == "references" else
+            "Forward start" if input_mode == "reverse_frame_pair" else
+            "Frame image",
+        ))
+    if video_cfg.get("end_image"):
+        entries.append((
+            {
+                "image": video_cfg["end_image"],
+                "role": (
+                    "Forward end; supplied as the generated first frame."
+                    if input_mode == "reverse_frame_pair" else
+                    "Configured end image; select Reverse frame pair to use it."
+                ),
+            },
+            "Forward end",
         ))
     if input_mode == "references":
         entries.extend(
@@ -1398,6 +1507,7 @@ def _deck_video_references(shot: dict, project: dict, base: Path,
         '<section class="video-references" aria-labelledby="video-references-title">'
         '<h2 id="video-references-title">Video references</h2>'
         f'<p><strong>Input mode:</strong> {html.escape(input_mode.replace("_", " ").title())}</p>'
+        f'{"<p>Generation runs from the forward end to the forward start, then Studio reverses the downloaded video.</p>" if input_mode == "reverse_frame_pair" else ""}'
         f'<div class="asset-references">{"".join(cards)}</div></section>'
     )
 
@@ -2405,10 +2515,21 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         .shot-actions {{ display: grid; gap: 12px; margin-top: 18px; padding: 18px; border: 1px solid #315b7c; background: #081d31; }}
         .shot-actions h2 {{ margin: 0; color: #e8f1ff; font: 600 1.05rem Georgia, serif; text-transform: none; }}
         .shot-actions p {{ margin: 5px 0 0; color: #7fa5c1; font-size: 0.78rem; }}
+        .section-title-row, .video-control-label {{ display: flex; align-items: center; gap: 6px; }}
+        .help-popover {{ position: relative; display: inline-block; color: #9edcf0; font-size: 0.9rem; text-transform: none; }}
+        .help-popover summary {{ display: grid; width: 22px; height: 22px; place-items: center; border: 0; border-radius: 50%; cursor: help; list-style: none; }}
+        .help-popover summary::-webkit-details-marker {{ display: none; }}
+        .help-popover summary:hover, .help-popover summary:focus-visible {{ color: #e8f1ff; background: #244664; outline: 2px solid transparent; }}
+        .help-popover-panel {{ position: absolute; z-index: 10; top: calc(100% + 7px); left: 0; width: min(340px, calc(100vw - 48px)); padding: 14px 16px; color: #c9dded; background: #04111e; border: 1px solid #4c7898; box-shadow: 0 12px 32px #000b; font-size: 0.78rem; line-height: 1.45; text-transform: none; }}
+        .help-popover-panel strong {{ color: #e8f1ff; }}
+        .help-popover-panel p {{ margin: 5px 0 0; color: #c9dded; font-size: inherit; }}
+        .help-popover-panel dl {{ display: grid; grid-template-columns: max-content 1fr; gap: 7px 10px; margin: 12px 0 0; }}
+        .help-popover-panel dt {{ color: #9edcf0; font-weight: 700; }}
+        .help-popover-panel dd {{ margin: 0; }}
         .shot-action-buttons {{ display: flex; flex-wrap: wrap; gap: 8px; }}
         .video-render-control {{ display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }}
-        .video-render-control label {{ display: grid; gap: 5px; color: #9fb1c6; font-size: .78rem; }}
-        .video-model-select {{ min-height: 38px; padding: 7px 9px; color: #eef6ff; background: #06111e; border: 1px solid #45617f; }}
+        .video-control-field {{ display: grid; gap: 5px; color: #9fb1c6; font-size: .78rem; }}
+        .video-render-control select {{ min-height: 38px; padding: 7px 9px; color: #eef6ff; background: #06111e; border: 1px solid #45617f; }}
         .sound-requests {{ grid-column: 1 / -1; }}
         .sound-requests h3 {{ margin: 0 0 4px; font-size: 1rem; }}
         .sound-requests > p {{ margin: 0 0 12px; color: #9fb1c6; }}
@@ -2445,6 +2566,9 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         }}
         @media (max-width: 520px) {{
             header, main {{ width: min(100% - 24px, 1500px); }}
+            .help-popover-panel {{ position: fixed; top: 50%; right: 12px; left: 12px; width: auto; max-height: calc(100vh - 24px); overflow: auto; transform: translateY(-50%); }}
+            .help-popover-panel dl {{ grid-template-columns: 1fr; gap: 3px; }}
+            .help-popover-panel dd + dt {{ margin-top: 7px; }}
             .sound-candidate {{ grid-template-columns: 1fr; }}
             .reviewer-field {{ grid-template-columns: 1fr; }}
             nav {{ width: 100%; }} nav a, nav span {{ flex: 1; min-width: 0; }}
@@ -3022,6 +3146,7 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
                 video_model: str | None = None, video_duration: int | None = None,
                 video_resolution: str | None = None,
                 video_aspect_ratio: str | None = None,
+                video_input_mode: str | None = None,
                 assets: dict | None = None,
                 reference_images: dict | None = None) -> bool:
     """Invoke generate_video.py for one shot. Returns True on success.
@@ -3041,23 +3166,38 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
         else video_cfg.get("aspect_ratio")
 
     model = video_model or video_cfg.get("model", DEFAULT_VIDEO_MODEL)
-    input_mode = video_cfg.get("input_mode", "first_frame")
-    if input_mode not in {"first_frame", "references"}:
+    input_mode = video_input_mode or video_cfg.get("input_mode", "first_frame")
+    if input_mode not in {"first_frame", "references", "reverse_frame_pair"}:
         raise VisualAssetError(
-            f"shot {shot['id']} video input_mode must be 'first_frame' or "
-            f"'references', not {input_mode!r}"
+            f"shot {shot['id']} video input_mode must be 'first_frame', "
+            f"'references', or 'reverse_frame_pair', not {input_mode!r}"
         )
     if input_mode == "references" and model not in VIDEO_INPUT_REFERENCE_MODELS:
         raise VisualAssetError(
             f"model {model!r} does not support video input_mode 'references'"
         )
+    output_path = base / video_cfg["output_file"]
+    generated_path = (
+        output_path.with_name(f"{output_path.stem}.reverse-source{output_path.suffix}")
+        if input_mode == "reverse_frame_pair" else output_path
+    )
     command = [
         sys.executable, str(base / "generate_video.py"),
-        "-o", str(base / video_cfg["output_file"]),
+        "-o", str(generated_path),
         "-m", model,
     ]
     if input_mode == "first_frame":
         command += ["-i", str(base / video_cfg["start_image"])]
+    elif input_mode == "reverse_frame_pair":
+        end_image = video_cfg.get("end_image")
+        if not isinstance(end_image, str) or not end_image:
+            raise VisualAssetError(
+                f"shot {shot['id']} reverse_frame_pair requires video.end_image"
+            )
+        command += [
+            "-i", str(base / end_image),
+            "--last-image", str(base / video_cfg["start_image"]),
+        ]
     has_assets = bool(assets and shot.get("start_image", {}).get("assets"))
     command += ["--prompt-file", str(video_prompt_path(shot, base, assets))]
     if duration is not None:
@@ -3089,15 +3229,35 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
             command += ["--reference-image", str(reference["path"])]
     command.extend(video_args)
 
+    reverse_command = None
+    temporary_output = output_path.with_name(
+        f".{output_path.stem}.reversing{output_path.suffix}"
+    )
+    if input_mode == "reverse_frame_pair":
+        ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+        reverse_command = [
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(generated_path), "-map", "0:v:0", "-vf", "reverse",
+            "-an", "-c:v", "libx264", "-preset", "slow", "-crf", "16",
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            str(temporary_output),
+        ]
+
     log(f"[{shot['id']}] rendering clip -> {video_cfg['output_file']}")
     if not dry_run:
         (base / video_cfg["output_file"]).parent.mkdir(parents=True, exist_ok=True)
     if dry_run:
         print(shlex.join(command))
+        if reverse_command is not None:
+            print(shlex.join(reverse_command))
         return True
     try:
         subprocess.run(command, check=True)
+        if reverse_command is not None:
+            subprocess.run(reverse_command, check=True)
+            os.replace(temporary_output, output_path)
     except subprocess.CalledProcessError as exc:
+        temporary_output.unlink(missing_ok=True)
         log(f"[{shot['id']}] ERROR: clip rendering failed with exit code "
             f"{exc.returncode}; the actual cause is printed above by "
             f"generate_video.py.")
@@ -3106,6 +3266,7 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
             f"and re-run this shot.")
         return False
     except FileNotFoundError as exc:
+        temporary_output.unlink(missing_ok=True)
         log(f"[{shot['id']}] ERROR: cannot execute generate_video.py: {exc}")
         return False
     return True
@@ -3249,6 +3410,11 @@ def main(argv: list[str] | None = None) -> None:
                         help="override the clip aspect ratio for all rendered "
                              "clips, e.g. 16:9, 9:16 (must be supported by "
                              "the model)")
+    parser.add_argument(
+        "--video-input-mode",
+        choices=("first_frame", "references", "reverse_frame_pair"),
+        help="override the video input mode for rendered clips",
+    )
     parser.add_argument("--play", action="store_true",
                         help="table read-through: print the storyboard shot "
                              "by shot (synopsis, dialogue and audio cues from "
@@ -3573,6 +3739,7 @@ def main(argv: list[str] | None = None) -> None:
                                video_duration=args.video_duration,
                                video_resolution=args.video_resolution,
                                video_aspect_ratio=args.video_aspect_ratio,
+                               video_input_mode=args.video_input_mode,
                                assets=assets,
                                reference_images=reference_images)
             if not rendered:

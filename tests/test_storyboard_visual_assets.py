@@ -225,6 +225,76 @@ class StoryboardVisualAssetTests(unittest.TestCase):
 
         self.assertNotIn("--reference-image", run.call_args.args[0])
 
+    def test_reverse_frame_pair_generates_backwards_then_reverses_atomically(self) -> None:
+        prompt = self.base / "Project" / "prompts" / "reverse.txt"
+        prompt.parent.mkdir()
+        prompt.write_text("Character walks backward out of frame.", encoding="utf-8")
+        output = self.base / "Project" / "clips" / "output.mp4"
+        self.shot["video"] = {
+            "prompt_file": "Project/prompts/reverse.txt",
+            "start_image": "Project/images/empty.png",
+            "end_image": "Project/images/character-present.png",
+            "input_mode": "reverse_frame_pair",
+            "output_file": "Project/clips/output.mp4",
+            "audio": False,
+        }
+
+        def complete_command(command, check):
+            if command[0].endswith("ffmpeg"):
+                Path(command[-1]).parent.mkdir(parents=True, exist_ok=True)
+                Path(command[-1]).write_bytes(b"reversed")
+
+        with mock.patch.object(
+            run_storyboard.subprocess, "run", side_effect=complete_command
+        ) as run, mock.patch.object(
+            run_storyboard.shutil, "which", return_value="/usr/bin/ffmpeg"
+        ):
+            rendered = run_storyboard.render_clip(
+                self.shot, self.base, [], False
+            )
+
+        self.assertTrue(rendered)
+        generate_command, reverse_command = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(
+            generate_command[generate_command.index("-i") + 1],
+            str(self.base / "Project" / "images" / "character-present.png"),
+        )
+        self.assertEqual(
+            generate_command[generate_command.index("--last-image") + 1],
+            str(self.base / "Project" / "images" / "empty.png"),
+        )
+        self.assertIn(
+            str(self.base / "Project" / "clips" / "output.reverse-source.mp4"),
+            generate_command,
+        )
+        self.assertIn("reverse", reverse_command)
+        self.assertEqual(output.read_bytes(), b"reversed")
+
+    def test_reverse_frame_pair_dry_run_prints_generation_and_reverse_commands(self) -> None:
+        prompt = self.base / "Project" / "prompts" / "reverse.txt"
+        prompt.parent.mkdir()
+        prompt.write_text("Character walks backward out of frame.", encoding="utf-8")
+        self.shot["video"] = {
+            "prompt_file": "Project/prompts/reverse.txt",
+            "start_image": "Project/images/empty.png",
+            "end_image": "Project/images/character-present.png",
+            "input_mode": "reverse_frame_pair",
+            "output_file": "Project/clips/output.mp4",
+        }
+
+        with mock.patch("builtins.print") as print_output, \
+                mock.patch.object(run_storyboard.subprocess, "run") as run:
+            rendered = run_storyboard.render_clip(
+                self.shot, self.base, ["--dry-run"], True
+            )
+
+        self.assertTrue(rendered)
+        run.assert_not_called()
+        output = "\n".join(call.args[0] for call in print_output.call_args_list)
+        self.assertIn("--last-image", output)
+        self.assertIn("reverse-source.mp4", output)
+        self.assertIn("-vf reverse", output)
+
     def test_deck_renders_visual_asset_inventory_and_escaped_shot_details(self) -> None:
         prompt = self.base / "Project" / "prompts" / "video.txt"
         prompt.parent.mkdir()
@@ -278,6 +348,18 @@ class StoryboardVisualAssetTests(unittest.TestCase):
         self.assertIn('src="../images/character.png"', page)
         self.assertIn('data-action="dry-run-clips"', page)
         self.assertIn(">Dry run</button>", page)
+        self.assertIn('class="video-input-mode-select"', page)
+        self.assertIn('aria-label="About input modes"', page)
+        self.assertIn("Uses the shot image as the exact opening frame", page)
+        self.assertIn("Uses the shot image and bound assets as visual guidance", page)
+        self.assertIn("Generates from the chosen end image back to the start image", page)
+        self.assertIn('aria-label="About video models"', page)
+        self.assertIn('aria-label="About end images"', page)
+        self.assertIn(".help-popover-panel { position: fixed", page)
+        self.assertIn('value="reverse_frame_pair" disabled', page)
+        self.assertIn('class="video-end-image-select"', page)
+        self.assertIn('data-action="update-video-end-image"', page)
+        self.assertIn("payload.end_image", page)
         self.assertIn("Visual assets", page)
         self.assertIn("character_prop", page)
         self.assertIn("Featured", page)
@@ -286,6 +368,75 @@ class StoryboardVisualAssetTests(unittest.TestCase):
         self.assertNotIn("Keep straps <fixed>", page)
         self.assertIn('src="../images/asset.png"', page)
         self.assertIn("Ready", page)
+
+    def test_deck_renders_selected_reverse_frame_pair_and_endpoints(self) -> None:
+        prompt = self.base / "Project" / "prompts" / "reverse.txt"
+        prompt.parent.mkdir()
+        prompt.write_text("Character enters the room.", encoding="utf-8")
+        images = self.base / "Project" / "images"
+        (images / "empty.png").write_bytes(b"empty")
+        (images / "character-present.png").write_bytes(b"present")
+        self.shot.update({"title": "Reverse shot", "synopsis": "A character enters."})
+        self.shot["start_image"]["output_file"] = "Project/images/empty.png"
+        self.shot["video"] = {
+            "prompt_file": "Project/prompts/reverse.txt",
+            "start_image": "Project/images/empty.png",
+            "end_image": "Project/images/character-present.png",
+            "input_mode": "reverse_frame_pair",
+            "output_file": "Project/clips/shot-01.mp4",
+        }
+        storyboard = {"project": {"title": "Reverse Studio"}, "shots": [self.shot]}
+        deck = self.base / "Project" / "deck"
+
+        run_storyboard.create_deck(
+            storyboard, self.base, deck, None, review_token="test-token"
+        )
+
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+        self.assertIn('value="reverse_frame_pair" selected', page)
+        self.assertIn(
+            'value="Project/images/character-present.png" selected', page
+        )
+        self.assertIn(">Save end image</button>", page)
+        self.assertIn("Input mode:</strong> Reverse Frame Pair", page)
+        self.assertIn("Forward start", page)
+        self.assertIn("supplied as the generated last frame", page)
+        self.assertIn("Forward end", page)
+        self.assertIn("supplied as the generated first frame", page)
+        self.assertIn(
+            "Generation runs from the forward end to the forward start, then Studio reverses the downloaded video.",
+            page,
+        )
+
+    def test_deck_shows_configured_end_image_before_reverse_mode_is_selected(self) -> None:
+        prompt = self.base / "Project" / "prompts" / "video.txt"
+        prompt.parent.mkdir()
+        prompt.write_text("Character enters the room.", encoding="utf-8")
+        images = self.base / "Project" / "images"
+        (images / "empty.png").write_bytes(b"empty")
+        (images / "end.png").write_bytes(b"end")
+        self.shot.update({"title": "Endpoint shot", "synopsis": "An endpoint."})
+        self.shot["start_image"]["output_file"] = "Project/images/empty.png"
+        self.shot["video"] = {
+            "prompt_file": "Project/prompts/video.txt",
+            "start_image": "Project/images/empty.png",
+            "end_image": "Project/images/end.png",
+            "input_mode": "first_frame",
+            "output_file": "Project/clips/shot-01.mp4",
+        }
+        deck = self.base / "Project" / "deck"
+
+        run_storyboard.create_deck(
+            {"project": {"title": "Endpoint Studio"}, "shots": [self.shot]},
+            self.base, deck, None, review_token="test-token",
+        )
+
+        page = (deck / "shot-01.html").read_text(encoding="utf-8")
+        self.assertIn("Forward end", page)
+        self.assertIn(
+            "Configured end image; select Reverse frame pair to use it.", page
+        )
+        self.assertIn('src="../images/end.png"', page)
 
     def test_deck_reports_asset_anchor_not_generated(self) -> None:
         self.asset_image.unlink()
