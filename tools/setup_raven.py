@@ -90,24 +90,36 @@ def validate_source_checkout(source: Path) -> None:
             raise SetupPreflightError(f"Raven source is incomplete: missing {required}")
 
 
+SUPPORTED_HOSTS = {
+    ("darwin", "arm64"): "macOS arm64",
+    ("linux", "x86_64"): "Linux x86_64",
+}
+
+
 def validate_host() -> None:
-    if sys.platform != "darwin" or platform.machine() != "arm64":
+    host = (sys.platform, platform.machine())
+    if host not in SUPPORTED_HOSTS:
+        supported = ", ".join(sorted(SUPPORTED_HOSTS.values()))
         raise SetupPreflightError(
-            "Phase 1 supports the proven host only: macOS arm64"
+            f"unsupported host {sys.platform}/{platform.machine()}; "
+            f"supported platforms: {supported}"
         )
     for command in ("cmake", "git", "uv"):
         require_command(command)
-    try:
-        subprocess.run(
-            ["xcrun", "--find", "clang++"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except (FileNotFoundError, subprocess.CalledProcessError) as exc:
-        raise SetupPreflightError(
-            "Apple clang++ was not found; install the Xcode command line tools"
-        ) from exc
+    if sys.platform == "darwin":
+        try:
+            subprocess.run(
+                ["xcrun", "--find", "clang++"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            raise SetupPreflightError(
+                "Apple clang++ was not found; install the Xcode command line tools"
+            ) from exc
+    else:
+        require_command("g++")
 
 
 def run_logged(command: list[str], *, cwd: Path, log_path: Path) -> None:
@@ -227,18 +239,24 @@ def publish_installation(source: Path, cache_root: Path) -> Path:
         build = workspace / "build"
         binary_dir = staging / "bin"
         binary_dir.mkdir(parents=True)
-        run_logged(
-            [
-                require_command("cmake"),
-                "-S", str(source_copy),
-                "-B", str(build),
-                "-DCMAKE_BUILD_TYPE=Release",
-                f"-DPTT_OUTPUT_DIR={binary_dir}",
-                f"-DFETCHCONTENT_SOURCE_DIR_DR_LIBS={dr_libs}",
-            ],
-            cwd=workspace,
-            log_path=log_path,
-        )
+        configure = [
+            require_command("cmake"),
+            "-S", str(source_copy),
+            "-B", str(build),
+            "-DCMAKE_BUILD_TYPE=Release",
+            f"-DPTT_OUTPUT_DIR={binary_dir}",
+            f"-DFETCHCONTENT_SOURCE_DIR_DR_LIBS={dr_libs}",
+        ]
+        if sys.platform == "linux":
+            configure.extend([
+                f"-DCMAKE_CXX_COMPILER={require_command('g++')}",
+                # The staged binary is moved into bin/ next to the ONNX
+                # Runtime shared library that the build copies there, so it
+                # must resolve that library via $ORIGIN.
+                "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+                "-DCMAKE_INSTALL_RPATH=$ORIGIN",
+            ])
+        run_logged(configure, cwd=workspace, log_path=log_path)
         run_logged(
             [require_command("cmake"), "--build", str(build), "--parallel"],
             cwd=workspace,
@@ -249,11 +267,12 @@ def publish_installation(source: Path, cache_root: Path) -> Path:
             raise SetupPreflightError(
                 f"build completed without expected executable: {executable}"
             )
-        run_logged(
-            [require_command("install_name_tool"), "-add_rpath", "@executable_path", str(executable)],
-            cwd=workspace,
-            log_path=log_path,
-        )
+        if sys.platform == "darwin":
+            run_logged(
+                [require_command("install_name_tool"), "-add_rpath", "@executable_path", str(executable)],
+                cwd=workspace,
+                log_path=log_path,
+            )
         run_logged(
             [str(source_copy / "tools" / "prepare_models.sh")],
             cwd=source_copy,
