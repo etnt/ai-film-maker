@@ -92,6 +92,10 @@ The physical camera trucks substantially farther to the left across the scene ov
 The physical camera makes a substantial, decisive orbit to the right around the centered subject over the full five seconds, revealing a clearly different viewpoint with strong coherent parallax. Smooth continuous movement at constant camera height, distance, and focal length, settling gently into a stable final view. The subject remains completely motionless. No zoom, pose change, expression change, anatomy change, clothing change, or background redesign. Exact preservation of identity, proportions, materials, lighting, and all visible details."""),
     ("orbit-left", "Orbit left", """Five-second, 2K, 16:9 image-to-video.
 The physical camera makes a substantial, decisive orbit to the left around the centered subject over the full five seconds, revealing a clearly different viewpoint with strong coherent parallax. Smooth continuous movement at constant camera height, distance, and focal length, settling gently into a stable final view. The subject remains completely motionless. No zoom, pose change, expression change, anatomy change, clothing change, or background redesign. Exact preservation of identity, proportions, materials, lighting, and all visible details."""),
+    ("zoom-in", "Zoom in", """Five-second, 2K, 16:9 image-to-video.
+The camera zooms in substantially on the centered subject over the full five seconds, magnifying the framing into a clearly tighter, closer view that reveals finer visible detail. Smooth continuous zoom at constant camera height and position with no parallax between foreground, middle-ground, and background, settling gently into a stable final view. The subject remains completely motionless. No orbit, dolly trucking, pan, pose change, expression change, anatomy change, clothing change, or background redesign. Exact preservation of identity, proportions, materials, lighting, and all visible details."""),
+    ("zoom-out", "Zoom out", """Five-second, 2K, 16:9 image-to-video.
+The camera zooms out substantially from the centered subject over the full five seconds, widening the framing to a clearly broader view that reveals more of the surrounding scene. Any newly revealed surroundings must remain coherent and consistent with the original scene's style, layout, lighting, and materials. Smooth continuous zoom at constant camera height and position with no parallax between foreground, middle-ground, and background, settling gently into a stable final view. The subject remains completely motionless. No orbit, dolly trucking, pan, people, object motion, pose change, or furniture redesign. Exact preservation of identity, proportions, materials, lighting, and all visible details."""),
 )
 DEFAULT_IMAGE_MODEL = "openai/gpt-image-2"
 DEFAULT_IMAGE_QUALITY = "medium"
@@ -120,13 +124,17 @@ class ResolvedAssetBindings:
     motion_block: str
 
 
+QUIET = False
+
+
 def die(message: str, code: int = 1) -> None:
     print(f"ERROR: {message}", file=sys.stderr)
     sys.exit(code)
 
 
 def log(message: str) -> None:
-    print(message, flush=True)
+    if not QUIET:
+        print(message, flush=True)
 
 
 def load_storyboard(path: Path) -> dict:
@@ -1541,6 +1549,45 @@ def _deck_video_references(shot: dict, project: dict, base: Path,
     )
 
 
+REFERENCE_MOTION_CLIENT_SCRIPT = """<script>
+document.querySelectorAll('.reference-motion-source').forEach((select) => {
+    select.addEventListener('change', () => {
+        const row = select.closest('.reference-row');
+        const option = select.selectedOptions[0];
+        const preview = row.querySelector('.reference-source-preview');
+        const label = row.querySelector('.reference-preview-label');
+        preview.src = option.dataset.previewUrl;
+        preview.alt = `Selected reference source ${option.dataset.sourceLabel}`;
+        label.textContent = `Viewing ${option.dataset.sourceLabel} / ${label.dataset.aspectRatio}`;
+    });
+});
+document.querySelectorAll('.reference-motion-preset').forEach((select) => {
+    select.addEventListener('change', () => {
+        select.closest('.reference-motion-manager').querySelector('.reference-motion-prompt').value =
+            select.selectedOptions[0].dataset.prompt;
+    });
+});
+document.querySelectorAll('.reference-motion-clip').forEach((clip) => {
+    const video = clip.querySelector('video');
+    const slider = clip.querySelector('input[type="range"]');
+    const output = clip.querySelector('output');
+    const showTime = () => { output.value = `${Number(slider.value).toFixed(3)} s`; };
+    video.addEventListener('loadedmetadata', () => {
+        const finalVisibleFrame = Math.max(0, video.duration - (1 / 24));
+        slider.max = finalVisibleFrame.toFixed(6);
+        slider.value = finalVisibleFrame.toFixed(6);
+        video.currentTime = finalVisibleFrame;
+        showTime();
+    });
+    slider.addEventListener('input', () => {
+        video.pause();
+        video.currentTime = Number(slider.value);
+        showTime();
+    });
+});
+</script>"""
+
+
 def _studio_reference_gallery(project: dict, base: Path, deck_dir: Path,
                               review_token: str | None,
                               management_link: bool = True) -> str:
@@ -1717,7 +1764,7 @@ def create_reference_library_page(storyboard: dict, base: Path, deck_dir: Path,
                 for value in REFERENCE_ASPECT_RATIOS
         )
         controls = ""
-        script = ""
+        script = REFERENCE_MOTION_CLIENT_SCRIPT
         if review_token is not None:
                 controls = f"""
                 <section class="create-panel" aria-labelledby="create-title">
@@ -1738,7 +1785,7 @@ def create_reference_library_page(storyboard: dict, base: Path, deck_dir: Path,
                                 <button type="submit">Add to library</button>
                             </form>
                 </section>"""
-                script = f"""<script>
+                script += f"""<script>
 const studioToken = {json.dumps(review_token)};
 const form = document.querySelector('#reference-form');
                 const uploadForm = document.querySelector('#reference-upload-form');
@@ -1850,41 +1897,6 @@ document.querySelectorAll('.remove-button').forEach(button => {{
         const id = button.dataset.referenceId;
         if (!confirm(`Remove ${{id}} from the library? Existing media files will be retained.`)) return;
         submitAction({{action: 'remove-reference-image', reference_id: id}}, 'Removing reference definition...');
-    }});
-}});
-document.querySelectorAll('.reference-motion-source').forEach(select => {{
-    select.addEventListener('change', () => {{
-        const row = select.closest('.reference-row');
-        const option = select.selectedOptions[0];
-        const preview = row.querySelector('.reference-source-preview');
-        const label = row.querySelector('.reference-preview-label');
-        preview.src = option.dataset.previewUrl;
-        preview.alt = `Selected reference source ${{option.dataset.sourceLabel}}`;
-        label.textContent = `Viewing ${{option.dataset.sourceLabel}} / ${{label.dataset.aspectRatio}}`;
-    }});
-}});
-document.querySelectorAll('.reference-motion-preset').forEach(select => {{
-    select.addEventListener('change', () => {{
-        select.closest('.reference-motion-manager').querySelector('.reference-motion-prompt').value =
-            select.selectedOptions[0].dataset.prompt;
-    }});
-}});
-document.querySelectorAll('.reference-motion-clip').forEach(clip => {{
-    const video = clip.querySelector('video');
-    const slider = clip.querySelector('input[type="range"]');
-    const timestamp = clip.querySelector('output');
-    const showTime = () => {{ timestamp.value = `${{Number(slider.value).toFixed(3)}} s`; }};
-    video.addEventListener('loadedmetadata', () => {{
-        const finalVisibleFrame = Math.max(0, video.duration - (1 / 24));
-        slider.max = finalVisibleFrame.toFixed(6);
-        slider.value = finalVisibleFrame.toFixed(6);
-        video.currentTime = finalVisibleFrame;
-        showTime();
-    }});
-    slider.addEventListener('input', () => {{
-        video.pause();
-        video.currentTime = Number(slider.value);
-        showTime();
     }});
 }});
 monitorStudioJobs();
@@ -2029,7 +2041,7 @@ def create_studio_index(storyboard: dict, base: Path, deck_dir: Path,
     )
     reference_gallery = _studio_reference_summary(project, base, deck_dir)
     action_panel = ""
-    action_script = ""
+    action_script = REFERENCE_MOTION_CLIENT_SCRIPT
     if review_token is not None:
         action_panel = (
             '<aside class="action-panel" aria-live="polite">'
@@ -2039,7 +2051,7 @@ def create_studio_index(storyboard: dict, base: Path, deck_dir: Path,
             '<pre id="action-output" hidden></pre></aside>'
         )
         token_json = json.dumps(review_token)
-        action_script = f"""<script>
+        action_script += f"""<script>
 const studioToken = {token_json};
 const actionButtons = [...document.querySelectorAll('.action-button')];
 const actionTitle = document.querySelector('#action-title');
@@ -2144,41 +2156,6 @@ actionButtons.forEach((button) => button.addEventListener('click', async () => {
     }}
 }}));
 refreshButton.addEventListener('click', () => location.reload());
-document.querySelectorAll('.reference-motion-source').forEach((select) => {{
-    select.addEventListener('change', () => {{
-        const row = select.closest('.reference-row');
-        const option = select.selectedOptions[0];
-        const preview = row.querySelector('.reference-source-preview');
-        const label = row.querySelector('.reference-preview-label');
-        preview.src = option.dataset.previewUrl;
-        preview.alt = `Selected reference source ${{option.dataset.sourceLabel}}`;
-        label.textContent = `Viewing ${{option.dataset.sourceLabel}} / ${{label.dataset.aspectRatio}}`;
-    }});
-}});
-document.querySelectorAll('.reference-motion-preset').forEach((select) => {{
-    select.addEventListener('change', () => {{
-        select.closest('.reference-motion-manager').querySelector('.reference-motion-prompt').value =
-            select.selectedOptions[0].dataset.prompt;
-    }});
-}});
-document.querySelectorAll('.reference-motion-clip').forEach((clip) => {{
-    const video = clip.querySelector('video');
-    const slider = clip.querySelector('input[type="range"]');
-    const output = clip.querySelector('output');
-    const showTime = () => {{ output.value = `${{Number(slider.value).toFixed(3)}} s`; }};
-    video.addEventListener('loadedmetadata', () => {{
-        const finalVisibleFrame = Math.max(0, video.duration - (1 / 24));
-        slider.max = finalVisibleFrame.toFixed(6);
-        slider.value = finalVisibleFrame.toFixed(6);
-        video.currentTime = finalVisibleFrame;
-        showTime();
-    }});
-    slider.addEventListener('input', () => {{
-        video.pause();
-        video.currentTime = Number(slider.value);
-        showTime();
-    }});
-}});
 fetchStatus().catch((error) => {{ actionStatus.textContent = error.message; }});
 </script>"""
     shot_floor = page_name == "shots"
@@ -3487,6 +3464,9 @@ def main(argv: list[str] | None = None) -> None:
                         help="localhost port for --review-deck (default: 8765)")
     parser.add_argument("--no-open-browser", action="store_true",
                         help="do not open the browser when starting --review-deck")
+    parser.add_argument("--quiet", action="store_true",
+                        help="suppress terminal progress output; errors and the "
+                             "review-deck URL still appear (on stderr)")
     parser.add_argument("--validate-dialogue", action="store_true",
                         help="validate voice and dialogue configuration, local "
                              "files, prompt parity, timing, and output paths, "
@@ -3524,6 +3504,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="stop processing further shots after the first "
                              "failure (default: keep going and summarise)")
     args = parser.parse_args(argv)
+    global QUIET
+    QUIET = args.quiet
 
     api_key = args.api_key or os.environ.get("OPENROUTER_API_KEY")
     if not api_key and not args.dry_run and not args.play \
@@ -3700,6 +3682,7 @@ def main(argv: list[str] | None = None) -> None:
             port=args.review_port,
             open_browser=not args.no_open_browser,
             api_key=api_key,
+            quiet=args.quiet,
         )
         return
 

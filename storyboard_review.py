@@ -547,7 +547,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
     def __init__(self, address: tuple[str, int], *, storyboard_path: Path,
                  base: Path, deck_dir: Path, selected: set[str] | None,
                  render_deck: Callable[..., None], token: str,
-                 api_key: str | None = None):
+                 api_key: str | None = None, quiet: bool = False):
         self.storyboard_path = storyboard_path
         self.base = base
         self.deck_dir = deck_dir
@@ -555,6 +555,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         self.render_deck = render_deck
         self.review_token = token
         self.api_key = api_key
+        self.quiet = quiet
         self.render_lock = threading.Lock()
         self.action_lock = threading.Lock()
         self.operation_log_lock = threading.Lock()
@@ -1385,6 +1386,10 @@ class StoryboardReviewServer(ThreadingHTTPServer):
 class ReviewRequestHandler(SimpleHTTPRequestHandler):
     server: StoryboardReviewServer
 
+    def log_message(self, format: str, *args: object) -> None:
+        if not self.server.quiet:
+            super().log_message(format, *args)
+
     def end_headers(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if path.endswith(".html") or path.endswith("/"):
@@ -1614,7 +1619,8 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
 def serve_review_deck(*, storyboard_path: Path, base: Path, deck_dir: Path,
                       selected: set[str] | None, render_deck: Callable[..., None],
                       port: int, open_browser: bool = True,
-                      api_key: str | None = None) -> None:
+                      api_key: str | None = None,
+                      quiet: bool = False) -> None:
     token = secrets.token_urlsafe(24)
     storyboard = json.loads(storyboard_path.read_text(encoding="utf-8"))
     render_deck(
@@ -1630,9 +1636,11 @@ def serve_review_deck(*, storyboard_path: Path, base: Path, deck_dir: Path,
         render_deck=render_deck,
         token=token,
         api_key=api_key,
+        quiet=quiet,
     )
     url = f"http://127.0.0.1:{server.server_port}/{urllib.parse.quote(relative_page, safe='/')}"
-    print(f"Review deck: {url}", flush=True)
+    print(f"Review deck: {url}", flush=True,
+          file=sys.stderr if quiet else sys.stdout)
     if open_browser:
         webbrowser.open(url)
     try:
