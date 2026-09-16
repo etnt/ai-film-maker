@@ -1628,7 +1628,15 @@ def _studio_reference_gallery(project: dict, base: Path, deck_dir: Path,
                 for preset_id, label, prompt in REFERENCE_MOTION_PRESETS
             )
             default_prompt = REFERENCE_MOTION_PRESETS[0][2]
+            aspect_value = str(reference.get("aspect_ratio", "16:9"))
+            aspect_options = "".join(
+                f'<option value="{html.escape(value, quote=True)}"'
+                f'{" selected" if value == aspect_value else ""}>'
+                f'{html.escape(value)}</option>'
+                for value in REFERENCE_ASPECT_RATIOS
+            )
             generate = ""
+            image_controls = ""
             if review_token is not None:
                 generate = (
                     '<button class="action-button reference-motion-generate" type="button" '
@@ -1636,13 +1644,85 @@ def _studio_reference_gallery(project: dict, base: Path, deck_dir: Path,
                     f'data-reference-id="{html.escape(str(reference_id), quote=True)}">'
                     'Generate motion clip</button>'
                 )
+                identity_options = []
+                seen_identity_paths: set[str] = set()
+                for other_id, other in references.items():
+                    if not isinstance(other, dict):
+                        continue
+                    other_output = other.get("output_file")
+                    if isinstance(other_output, str) and other_output \
+                            and (base / other_output).is_file():
+                        if other_output not in seen_identity_paths:
+                            seen_identity_paths.add(other_output)
+                            identity_options.append(
+                                (other_output, f"Reference: {other_id}")
+                            )
+                    for version in list_reference_versions(project_dir, str(other_id)):
+                        version_value = version.relative_to(
+                            base.resolve()
+                        ).as_posix()
+                        if version_value not in seen_identity_paths:
+                            seen_identity_paths.add(version_value)
+                            identity_options.append(
+                                (version_value,
+                                 f"Reference: {other_id} / {version.stem}")
+                            )
+                assets = project.get("assets", {}) \
+                    if isinstance(project.get("assets"), dict) else {}
+                for asset_id, asset in assets.items():
+                    if not isinstance(asset, dict) \
+                            or not isinstance(asset.get("references"), list):
+                        continue
+                    for spec in asset["references"]:
+                        if not isinstance(spec, dict):
+                            continue
+                        if isinstance(spec.get("ref"), str):
+                            other = references.get(spec["ref"], {})
+                            value = other.get("output_file") \
+                                if isinstance(other, dict) else None
+                        elif isinstance(spec.get("image"), str):
+                            value = spec["image"]
+                        else:
+                            value = None
+                        if not isinstance(value, str) or not value \
+                                or value in seen_identity_paths \
+                                or not (base / value).is_file():
+                            continue
+                        seen_identity_paths.add(value)
+                        role = str(spec.get("role") or asset.get("name") or asset_id)
+                        identity_options.append((value, f"Asset: {role}"))
+                identity_select = "".join(
+                    f'<option value="{html.escape(value, quote=True)}" '
+                    f'title="{html.escape(label, quote=True)}">'
+                    f'{html.escape(label)}</option>'
+                    for value, label in identity_options
+                )
+                image_controls = (
+                    '<div class="reference-motion-fields">'
+                    '<label class="wide">Image prompt<textarea '
+                    'class="reference-image-prompt" maxlength="20000" '
+                    'placeholder="Describe the new view to generate from the '
+                    'selected source, e.g. the same room seen from the doorway.">'
+                    '</textarea></label>'
+                    '<label>Identity references<select '
+                    'class="reference-image-refs" multiple size="4">'
+                    f'{identity_select}</select></label>'
+                    f'<label>Aspect ratio<select '
+                    f'class="reference-image-aspect">{aspect_options}</select></label>'
+                    '</div>'
+                    '<button class="action-button reference-image-generate" '
+                    'type="button" data-action="generate-reference-version" '
+                    'data-confirm="true" '
+                    f'data-reference-id="{html.escape(str(reference_id), quote=True)}">'
+                    'Generate image version</button>'
+                )
             controls = (
                 '<div class="reference-motion-manager">'
                 '<div class="reference-motion-fields">'
                 f'<label>Source<select class="reference-motion-source">{"".join(source_options)}</select></label>'
                 f'<label>Camera move<select class="reference-motion-preset">{preset_options}</select></label>'
                 f'<label class="wide">Motion prompt<textarea class="reference-motion-prompt">{html.escape(default_prompt)}</textarea></label>'
-                f'</div>{generate}</div>'
+                f'</div>{generate}{image_controls}</div>'
             )
         clips = []
         for clip in list_motion_candidates(project_dir, str(reference_id)):
@@ -1884,6 +1964,13 @@ actionButtons.forEach(button => button.addEventListener('click', () => {{
         const manager = button.closest('.reference-motion-manager');
         payload.source_image = manager.querySelector('.reference-motion-source').value;
         payload.motion_prompt = manager.querySelector('.reference-motion-prompt').value;
+    }} else if (button.dataset.action === 'generate-reference-version') {{
+        const manager = button.closest('.reference-motion-manager');
+        payload.image_prompt = manager.querySelector('.reference-image-prompt').value;
+        payload.source_image = manager.querySelector('.reference-motion-source').value;
+        payload.reference_images = [...manager.querySelector('.reference-image-refs').selectedOptions]
+            .map((option) => option.value);
+        payload.aspect_ratio = manager.querySelector('.reference-image-aspect').value;
     }} else if (button.dataset.action === 'save-reference-frame') {{
         const clip = button.closest('.reference-motion-clip');
         payload.motion_file = button.dataset.motionFile;
@@ -2117,6 +2204,14 @@ actionButtons.forEach((button) => button.addEventListener('click', async () => {
             const manager = button.closest('.reference-motion-manager');
             payload.source_image = manager.querySelector('.reference-motion-source').value;
             payload.motion_prompt = manager.querySelector('.reference-motion-prompt').value;
+        }}
+        if (button.dataset.action === 'generate-reference-version') {{
+            const manager = button.closest('.reference-motion-manager');
+            payload.image_prompt = manager.querySelector('.reference-image-prompt').value;
+            payload.source_image = manager.querySelector('.reference-motion-source').value;
+            payload.reference_images = [...manager.querySelector('.reference-image-refs').selectedOptions]
+                .map((option) => option.value);
+            payload.aspect_ratio = manager.querySelector('.reference-image-aspect').value;
         }}
         if (button.dataset.action === 'save-reference-frame') {{
             const clip = button.closest('.reference-motion-clip');
@@ -3269,7 +3364,7 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
     if input_mode == "reverse_frame_pair":
         ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         reverse_command = [
-            ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             "-i", str(generated_path), "-map", "0:v:0", "-vf", "reverse",
             "-an", "-c:v", "libx264", "-preset", "slow", "-crf", "16",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart",
@@ -3285,9 +3380,11 @@ def render_clip(shot: dict, base: Path, video_args: list[str], dry_run: bool,
             print(shlex.join(reverse_command))
         return True
     try:
-        subprocess.run(command, check=True)
+        subprocess.run(command, check=True, stdin=subprocess.DEVNULL)
         if reverse_command is not None:
-            subprocess.run(reverse_command, check=True)
+            subprocess.run(
+                reverse_command, check=True, stdin=subprocess.DEVNULL
+            )
             os.replace(temporary_output, output_path)
     except subprocess.CalledProcessError as exc:
         temporary_output.unlink(missing_ok=True)

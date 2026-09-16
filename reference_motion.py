@@ -100,6 +100,71 @@ def reference_motion_command(*, python: str, generator: Path, source: Path,
     ]
 
 
+def reference_version_image_command(*, python: str, generator: Path,
+                                    source: Path, references: list[Path],
+                                    prompt: str, output: Path, model: str,
+                                    aspect_ratio: str) -> list[str]:
+    if not isinstance(prompt, str) or not prompt.strip() \
+            or len(prompt) > 20_000:
+        raise ReferenceMotionError(
+            "reference image prompt must contain 1 to 20000 characters"
+        )
+    if aspect_ratio not in ("16:9", "3:4", "4:3", "1:1", "9:16"):
+        raise ReferenceMotionError("reference image aspect ratio is unsupported")
+    if not references:
+        raise ReferenceMotionError(
+            "reference image generation requires at least one input image"
+        )
+    command = [python, str(generator), "-i", str(source)]
+    for reference in references:
+        command += ["-i", str(reference)]
+    command += [
+        "-p", prompt.strip(), "-o", str(output),
+        "-m", model, "--aspect-ratio", aspect_ratio,
+    ]
+    return command
+
+
+def new_generated_version_candidate(project_dir: Path, reference_id: str) -> Path:
+    directory = version_directory(project_dir, reference_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / f".generated-{secrets.token_hex(8)}.png"
+
+
+def save_generated_reference_version(*, project_dir: Path, reference_id: str,
+                                     candidate: Path, source: Path,
+                                     references: list[Path], prompt: str,
+                                     model: str, aspect_ratio: str) -> tuple[Path, Path]:
+    reference_id = _reference_id(reference_id)
+    if not candidate.is_file():
+        raise ReferenceMotionError("generated reference image does not exist")
+    digest = sha256_file(candidate)
+    versions = version_directory(project_dir, reference_id)
+    versions.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    target = versions / f"frame-{stamp}-{digest[:12]}.png"
+    os.replace(candidate, target)
+    project_dir = project_dir.resolve()
+    sidecar = target.with_suffix(".png.json")
+    sidecar.write_text(json.dumps({
+        "schema_version": 1,
+        "reference_id": reference_id,
+        "asset": target.relative_to(project_dir).as_posix(),
+        "asset_sha256": digest,
+        "source_image": source.relative_to(project_dir).as_posix(),
+        "source_image_sha256": sha256_file(source),
+        "reference_images": [
+            os.path.relpath(path, project_dir).replace(os.sep, "/")
+            for path in references
+        ],
+        "generation_prompt": prompt.strip(),
+        "model": model,
+        "aspect_ratio": aspect_ratio,
+        "usage": "Versioned AI-generated reference view; not geometric ground truth.",
+    }, indent=2) + "\n", encoding="utf-8")
+    return target, sidecar
+
+
 def new_motion_output(project_dir: Path, reference_id: str) -> Path:
     directory = motion_directory(project_dir, reference_id)
     directory.mkdir(parents=True, exist_ok=True)
@@ -118,20 +183,24 @@ def extract_reference_frame(*, project_dir: Path, reference_id: str,
     source = (motion_directory(project_dir, reference_id) / motion_file).resolve()
     if not source.is_file():
         raise ReferenceMotionError("motion candidate does not exist")
+    project_dir = project_dir.resolve()
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise ReferenceMotionError("ffmpeg is required to extract a reference frame")
     versions = version_directory(project_dir, reference_id)
     versions.mkdir(parents=True, exist_ok=True)
+    for stale in versions.glob(".frame-*.png"):
+        stale.unlink(missing_ok=True)
     temporary = versions / f".frame-{secrets.token_hex(8)}.png"
     command = [
-        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
         "-ss", f"{float(timestamp):.6f}", "-i", str(source),
         "-map", "0:v:0", "-frames:v", "1", str(temporary),
     ]
     try:
         result = subprocess.run(
-            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            command, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, check=False,
         )
         if result.returncode != 0 or not temporary.is_file():

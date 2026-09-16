@@ -239,7 +239,7 @@ class StoryboardVisualAssetTests(unittest.TestCase):
             "audio": False,
         }
 
-        def complete_command(command, check):
+        def complete_command(command, check, stdin=None):
             if command[0].endswith("ffmpeg"):
                 Path(command[-1]).parent.mkdir(parents=True, exist_ok=True)
                 Path(command[-1]).write_bytes(b"reversed")

@@ -30,6 +30,7 @@ from foley_approval import (
     candidate_duration,
 )
 from reference_library import (
+    REFERENCE_ASPECT_RATIOS,
     ReferenceLibraryError,
     add_reference,
     add_reference_image,
@@ -38,9 +39,14 @@ from reference_library import (
 from reference_motion import (
     ReferenceMotionError,
     extract_reference_frame,
+    list_reference_versions,
+    new_generated_version_candidate,
     new_motion_output,
     reference_motion_command,
+    reference_version_image_command,
     resolve_reference_source,
+    save_generated_reference_version,
+    sha256_file,
 )
 from storyboard_audio import (
     ACOUSTIC_CONTROL_RANGES,
@@ -66,6 +72,8 @@ MAX_REQUEST_BYTES = 23 * 1024 * 1024
 MAX_ACTION_OUTPUT = 64 * 1024
 MAX_LOGGED_OUTPUT = 8 * 1024
 MAX_VIDEO_PROMPT_CHARS = 50_000
+MAX_REFERENCE_PROMPT_CHARS = 20_000
+DEFAULT_REFERENCE_IMAGE_MODEL = "openai/gpt-image-2"
 STUDIO_ACTION_FLAGS = {
     "validate-audio": "--validate-audio",
     "generate-images": "--images-only",
@@ -110,6 +118,68 @@ def decode_reference_image(value: object) -> tuple[bytes, str]:
     if not signature_matches(image_bytes):
         raise ReviewRequestError("reference image data does not match its media type")
     return image_bytes, suffix
+
+
+def reference_image_allowlist(storyboard: Mapping[str, Any], base: Path,
+                              project_dir: Path) -> dict[str, Path]:
+    """Every registered image path that identity locking may use as input."""
+    base = base.resolve()
+    allowed: dict[str, Path] = {}
+    project = storyboard.get("project", {}) if isinstance(storyboard, Mapping) else {}
+    references = project.get("reference_images", {}) \
+        if isinstance(project, Mapping) else {}
+    if isinstance(references, dict):
+        for reference_id, reference in references.items():
+            if not isinstance(reference, dict):
+                continue
+            output_file = reference.get("output_file")
+            if isinstance(output_file, str) and output_file:
+                path = (base / output_file).resolve()
+                if path.is_file():
+                    allowed[path.relative_to(base).as_posix()] = path
+            for version in list_reference_versions(project_dir, str(reference_id)):
+                allowed[version.relative_to(base).as_posix()] = version
+    assets = project.get("assets", {}) if isinstance(project, Mapping) else {}
+    if isinstance(assets, dict):
+        for asset in assets.values():
+            if not isinstance(asset, dict) or not isinstance(asset.get("references"), list):
+                continue
+            for spec in asset["references"]:
+                if not isinstance(spec, dict):
+                    continue
+                value = None
+                if isinstance(spec.get("ref"), str) and isinstance(references, dict):
+                    reference = references.get(spec["ref"])
+                    if isinstance(reference, dict) \
+                            and isinstance(reference.get("output_file"), str):
+                        value = reference["output_file"]
+                elif isinstance(spec.get("image"), str):
+                    value = spec["image"]
+                if value:
+                    path = (base / value).resolve()
+                    if path.is_file():
+                        allowed[path.relative_to(base).as_posix()] = path
+    return allowed
+
+
+def validated_reference_images(value: object,
+                               allowed: Mapping[str, Path]) -> list[Path]:
+    if value is None:
+        return []
+    if not isinstance(value, list) \
+            or not all(isinstance(item, str) for item in value):
+        raise ReviewRequestError("reference_images must be a list of image paths")
+    resolved: list[Path] = []
+    seen: set[Path] = set()
+    for item in value:
+        path = allowed.get(item)
+        if path is None:
+            raise ReviewRequestError(f"reference image is not registered: {item}")
+        if path not in seen:
+            seen.add(path)
+            resolved.append(path)
+    return resolved
+
 PATCH_FIELDS = frozenset({
     "start_seconds",
     "end_seconds",
@@ -657,13 +727,16 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                      aspect_ratio: str | None = None,
                      start_image: str | None = None,
                      end_image: str | None = None,
-                     video_prompt: str | None = None) -> dict[str, Any]:
+                     video_prompt: str | None = None,
+                     image_prompt: str | None = None,
+                     reference_images: object = None) -> dict[str, Any]:
         flag = STUDIO_ACTION_FLAGS.get(action)
         if flag is None and action not in {
             "approve-sound-candidate", "approve-visual-asset-candidate",
             "update-visual-asset", "update-video-prompt",
             "update-video-start-image", "update-video-end-image",
             "use-previous-final-frame", "generate-reference-motion",
+            "generate-reference-version",
             "save-reference-frame", "create-reference-image",
             "add-reference-image", "remove-reference-image"}:
             raise ReviewRequestError(f"unknown studio action: {action}")
@@ -838,7 +911,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     }
             except (OSError, json.JSONDecodeError, ReferenceLibraryError) as exc:
                 raise ReviewRequestError(str(exc)) from exc
-        elif action in {"generate-reference-motion", "save-reference-frame"}:
+        elif action in {"generate-reference-motion", "generate-reference-version",
+                        "save-reference-frame"}:
             if not isinstance(reference_id, str) or not reference_id:
                 raise ReviewRequestError(f"{action} requires reference_id")
             try:
@@ -864,6 +938,65 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     )
                     reference_motion = {
                         "command": command, "output": output,
+                    }
+                elif action == "generate-reference-version":
+                    if not self.api_key:
+                        raise ReviewRequestError(
+                            "reference image generation requires an OpenRouter API key"
+                        )
+                    if not isinstance(image_prompt, str) or not image_prompt.strip() \
+                            or len(image_prompt) > MAX_REFERENCE_PROMPT_CHARS:
+                        raise ReviewRequestError(
+                            "image_prompt must contain 1 to "
+                            f"{MAX_REFERENCE_PROMPT_CHARS} characters"
+                        )
+                    if aspect_ratio is not None and aspect_ratio \
+                            not in REFERENCE_ASPECT_RATIOS:
+                        raise ReviewRequestError(
+                            "aspect_ratio is not a supported reference aspect ratio"
+                        )
+                    source = resolve_reference_source(
+                        storyboard, reference_id, source_image,
+                        self.base, self.storyboard_path.parent,
+                    )
+                    extra_images = validated_reference_images(
+                        reference_images,
+                        reference_image_allowlist(
+                            storyboard, self.base, self.storyboard_path.parent
+                        ),
+                    )
+                    if source in extra_images:
+                        raise ReviewRequestError(
+                            "source_image must differ from the identity references"
+                        )
+                    references_config = storyboard.get("project", {}).get(
+                        "reference_images", {}
+                    )
+                    reference_config = references_config.get(reference_id, {}) \
+                        if isinstance(references_config, dict) else {}
+                    model = reference_config.get("model", DEFAULT_REFERENCE_IMAGE_MODEL)
+                    if not isinstance(model, str) or not model:
+                        model = DEFAULT_REFERENCE_IMAGE_MODEL
+                    resolved_aspect = aspect_ratio if aspect_ratio is not None else \
+                        reference_config.get("aspect_ratio", "16:9")
+                    if resolved_aspect not in REFERENCE_ASPECT_RATIOS:
+                        resolved_aspect = "16:9"
+                    candidate = new_generated_version_candidate(
+                        self.storyboard_path.parent, reference_id
+                    )
+                    command = reference_version_image_command(
+                        python=sys.executable,
+                        generator=Path(__file__).resolve().with_name("generate_image.py"),
+                        source=source, references=extra_images,
+                        prompt=image_prompt, output=candidate,
+                        model=model, aspect_ratio=resolved_aspect,
+                    )
+                    reference_motion = {
+                        "command": command, "output": candidate,
+                        "source": source, "source_sha256": sha256_file(source),
+                        "references": extra_images,
+                        "prompt": image_prompt.strip(), "model": model,
+                        "aspect_ratio": resolved_aspect,
                     }
                 else:
                     if frame_timestamp is None or not isinstance(motion_file, str):
@@ -989,7 +1122,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             sound_id, asset_id, reference_id, candidate_file,
             trim_start, trim_end, reviewer, asset_patch,
             source_image, motion_prompt, motion_file,
-            reference_prompt, reference_image_data, aspect_ratio, video_prompt)):
+            reference_prompt, reference_image_data, aspect_ratio, video_prompt,
+            image_prompt, reference_images)):
             raise ReviewRequestError(
                 "sound candidate fields require a sound candidate action"
             )
@@ -1031,6 +1165,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 f"[{len(video_prompt)} characters]"
                 if video_prompt is not None else None
             ),
+            "image_prompt": image_prompt,
+            "reference_images": reference_images,
         }
         self.log_operation(
             "started", job["id"], action, "running", parameters=parameters,
@@ -1139,7 +1275,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 status = "failed"
             self.finish_action(job_id, action, status, output)
             return
-        if action in {"generate-reference-motion", "save-reference-frame"}:
+        if action in {"generate-reference-motion", "generate-reference-version",
+                      "save-reference-frame"}:
             assert reference_id is not None and reference_motion is not None
             try:
                 if action == "generate-reference-motion":
@@ -1150,6 +1287,32 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                         job_id, action, reference_motion["command"], environment,
                     )
                     status = "succeeded" if returncode == 0 else "failed"
+                elif action == "generate-reference-version":
+                    environment = dict(os.environ)
+                    assert self.api_key is not None
+                    environment["OPENROUTER_API_KEY"] = self.api_key
+                    returncode, output = self.run_action_command(
+                        job_id, action, reference_motion["command"], environment,
+                    )
+                    if returncode == 0:
+                        frame, sidecar = save_generated_reference_version(
+                            project_dir=self.storyboard_path.parent,
+                            reference_id=reference_id,
+                            candidate=reference_motion["output"],
+                            source=reference_motion["source"],
+                            references=reference_motion["references"],
+                            prompt=reference_motion["prompt"],
+                            model=reference_motion["model"],
+                            aspect_ratio=reference_motion["aspect_ratio"],
+                        )
+                        output = (
+                            f"Reference image version saved: {frame}\n"
+                            f"Provenance: {sidecar}\n{output}"
+                        )
+                        status = "succeeded"
+                    else:
+                        reference_motion["output"].unlink(missing_ok=True)
+                        status = "failed"
                 else:
                     frame, sidecar = extract_reference_frame(
                         project_dir=self.storyboard_path.parent,
@@ -1452,7 +1615,7 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                             "motion_prompt", "motion_file", "reference_prompt",
                             "reference_image_data", "aspect_ratio",
                             "start_image", "end_image",
-                            "video_prompt"
+                            "video_prompt", "image_prompt", "reference_images"
                         } \
                         or not isinstance(payload["action"], str) \
                         or ("shot_id" in payload
@@ -1490,7 +1653,11 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                         or ("end_image" in payload
                             and not isinstance(payload["end_image"], str)) \
                         or ("video_prompt" in payload
-                            and not isinstance(payload["video_prompt"], str)):
+                            and not isinstance(payload["video_prompt"], str)) \
+                        or ("image_prompt" in payload
+                            and not isinstance(payload["image_prompt"], str)) \
+                        or ("reference_images" in payload
+                            and not isinstance(payload["reference_images"], list)):
                     raise ReviewRequestError(
                         "request must contain a string action and optional "
                         "shot_id and sound_id"
@@ -1518,6 +1685,8 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                     start_image=payload.get("start_image"),
                     end_image=payload.get("end_image"),
                     video_prompt=payload.get("video_prompt"),
+                    image_prompt=payload.get("image_prompt"),
+                    reference_images=payload.get("reference_images"),
                 )
                 self._json(HTTPStatus.ACCEPTED, job)
             except (ReviewRequestError, json.JSONDecodeError) as exc:

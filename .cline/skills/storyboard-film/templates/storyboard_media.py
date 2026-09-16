@@ -69,7 +69,8 @@ def require_media_tools() -> tuple[str, str]:
 def _run(command: Sequence[str], location: str) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            list(command), check=True, capture_output=True, text=True
+            list(command), check=True, capture_output=True, text=True,
+            stdin=subprocess.DEVNULL,
         )
     except FileNotFoundError as exc:
         raise _failure(AudioErrorCode.MEDIA_TOOL_MISSING, location, str(exc)) from exc

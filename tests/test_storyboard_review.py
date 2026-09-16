@@ -940,6 +940,98 @@ class StoryboardReviewTests(unittest.TestCase):
         )
         server.server_close()
 
+    def test_reference_version_action_generates_saves_and_refreshes(self) -> None:
+        canonical = self.project / "images" / "ref-suite.png"
+        canonical.parent.mkdir(parents=True)
+        canonical.write_bytes(b"reference")
+        identity = self.project / "images" / "ref-cast.png"
+        identity.write_bytes(b"identity")
+        self.storyboard["project"]["reference_images"] = {
+            "suite": {
+                "output_file": "Project/images/ref-suite.png",
+                "model": "bytedance-seed/seedream-5-0-lite",
+                "aspect_ratio": "3:4",
+            },
+            "cast": {"output_file": "Project/images/ref-cast.png"},
+        }
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token", api_key="secret-key",
+        )
+        process = mock.Mock()
+        process.stdout = io.StringIO("Generating image with OpenRouter ...\n")
+        process.wait.return_value = 0
+        frame = self.project / "images" / "versions" / "references" / \
+            "suite" / "frame-20260916T120000Z-123456789abc.png"
+        sidecar = frame.with_suffix(".png.json")
+
+        with mock.patch(
+            "storyboard_review.subprocess.Popen", return_value=process,
+        ) as popen, mock.patch(
+            "storyboard_review.save_generated_reference_version",
+            return_value=(frame, sidecar),
+        ) as save:
+            server.start_action(
+                "generate-reference-version", reference_id="suite",
+                source_image="Project/images/ref-suite.png",
+                image_prompt="The same room seen from the doorway.",
+                reference_images=["Project/images/ref-cast.png"],
+            )
+            self.assertTrue(completed.wait(1))
+
+        command = popen.call_args.args[0]
+        self.assertEqual(command.count("-i"), 2)
+        self.assertEqual(
+            command[command.index("-i") + 1], str(canonical.resolve())
+        )
+        self.assertIn(str(identity.resolve()), command)
+        self.assertEqual(
+            command[command.index("-m") + 1], "bytedance-seed/seedream-5-0-lite"
+        )
+        self.assertEqual(command[command.index("--aspect-ratio") + 1], "3:4")
+        self.assertEqual(command[command.index("-p") + 1],
+                         "The same room seen from the doorway.")
+        self.assertNotIn("secret-key", command)
+        self.assertEqual(
+            popen.call_args.kwargs["env"]["OPENROUTER_API_KEY"], "secret-key"
+        )
+        save.assert_called_once()
+        status = server.action_status()
+        self.assertEqual(status["status"], "succeeded")
+        self.assertIn("Reference image version saved", status["output"])
+        server.server_close()
+
+    def test_reference_version_action_rejects_unregistered_reference(self) -> None:
+        canonical = self.project / "images" / "ref-suite.png"
+        canonical.parent.mkdir(parents=True)
+        canonical.write_bytes(b"reference")
+        self.storyboard["project"]["reference_images"] = {
+            "suite": {"output_file": "Project/images/ref-suite.png"}
+        }
+        self.storyboard_path.write_text(json.dumps(self.storyboard), encoding="utf-8")
+        completed = threading.Event()
+        server = StoryboardReviewServer(
+            ("127.0.0.1", 0), storyboard_path=self.storyboard_path,
+            base=self.base, deck_dir=self.deck, selected=None,
+            render_deck=mock.Mock(side_effect=lambda *args, **kwargs: completed.set()),
+            token="test-token", api_key="secret-key",
+        )
+        outside = self.base / "outside.png"
+        outside.write_bytes(b"outside")
+        with self.assertRaises(ReviewRequestError) as raised:
+            server.start_action(
+                "generate-reference-version", reference_id="suite",
+                source_image="Project/images/ref-suite.png",
+                image_prompt="The same room seen from the doorway.",
+                reference_images=["outside.png"],
+            )
+        self.assertIn("not registered", str(raised.exception))
+        server.server_close()
+
     def test_reference_frame_action_saves_version_and_refreshes(self) -> None:
         completed = threading.Event()
         server = StoryboardReviewServer(
