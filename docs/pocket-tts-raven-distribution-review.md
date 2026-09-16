@@ -75,10 +75,14 @@ external artifacts.
 
 ## Supported Platforms
 
-`macOS arm64` is the only platform currently built and validated by this
-project. Raven has upstream Linux and Windows build branches, but they are not
-supported here until this installer, artifact inventory, native dependencies,
-and integration suite pass on those hosts.
+`macOS arm64` and `Linux x86_64` are the platforms currently built and
+validated by this project. On Linux the installer builds with the system GNU
+C++ compiler (`g++`) and the CMake build fetches the hash-pinned
+`onnxruntime-linux-x64` release; the Apple-only Accelerate/AMX conv custom ops
+are not compiled, so Raven uses its portable decoder backend there. Raven has
+upstream Windows build branches, but Windows is not supported here until this
+installer, artifact inventory, native dependencies, and integration suite pass
+on that host.
 
 ## Release Gate
 
