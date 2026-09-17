@@ -147,13 +147,13 @@ independently of the CLI pipeline.
 ```
 studio/
   pages/            one module per deck page (pure functions -> HTML)
-    front.py  shots.py  shot.py  images.py  assets.py  bom.py
+    front.py  shots.py  shot.py  images.py  assets.py  settings.py  bom.py
   client.js         shared vanilla-JS helpers (action jobs, prompt widgets)
   render.py         page assembly, navigation, shared CSS
 studio_server.py    HTTP server + action dispatch (thin; from
                     storyboard_review.py, minus legacy actions)
 studio_actions/     one module per action family
-  images.py  assets.py  clips.py  sound.py  assist.py
+  images.py  assets.py  clips.py  sound.py  settings.py  assist.py
 studio_assist.py    LLM prompt-assistant (OpenRouter chat, cheap model)
 image_library.py    validated mutations on library entries
 asset_library.py    validated mutations on assets
@@ -178,11 +178,12 @@ Rules:
 ### Menu bar (v2)
 
 ```
-Studio | Production | Shots | Images | Assets | BOM
+Studio | Production | Shots | Images | Assets | BOM | Settings
 ```
 
 `Production` is today's front page. `Shots` is the Shot Floor grid;
-individual shot pages hang off it with previous/next links.
+individual shot pages hang off it with previous/next links. `Settings`
+holds the model defaults (§6.6).
 
 ---
 
@@ -234,36 +235,49 @@ from text" action (§7.1). Menu bar per §5.
 +--------------------------------------------------------------+
 | IMAGES                                            [Add image] |
 +--------------------------------------------------------------+
-| [Create image]                                               |
-|  source (opt)  [v]  identity refs [@][@][@]  aspect [v]      |
-|  prompt .......................................... [Reword]  |
-|  model [v]                              [Generate image]     |
+| THUMBNAIL GALLERY (click to select = the working image)       |
+| [thumb] [thumb] [thumb*] [thumb] [thumb] [thumb] [thumb]      |
+|  caption   caption   SELECTED    caption  caption ...         |
+| working: suite-couch-front.png (16:9, used by shot-02)        |
 +--------------------------------------------------------------+
-| [thumb] caption........   [thumb] caption........            |
-|  used by shot-02   [v]    unused          [v]                |
-|  [Motion] [Edit] [Use as start frame]                        |
+| CREATE IMAGE (works on the selected image)                    |
+|  mode: (o) new from text   ( ) edit selected as source        |
+|  identity refs: [thumb][thumb][thumb]  (multi-select, +add)   |
+|  prompt .......................................... [Reword]  |
+|  model [v]  aspect [v]                  [Generate image]      |
++--------------------------------------------------------------+
+| WORKING IMAGE: large preview                                  |
+|  [Motion] [Extract frame] [Use as start frame] [Delete]       |
 +--------------------------------------------------------------+
 ```
 
-- **Library grid** — every image in `images/` with caption, aspect, and a
-  non-blocking "used by" hint. Clicking opens a large preview.
-- **Create image panel** — the full generative surface, moved out of the old
-  Reference Library:
-  - *Source (optional)* — any library image; with a source the request is an
-    edit, without it a text-to-image generation.
-  - *Identity references* — multi-select over assets (`@jason`, `@kerk_gun`)
-    and/or library images.
-  - *Prompt* with the assistant menu (§7.2), model and aspect selectors.
-  - Result lands in the library grid immediately (unique human-readable
-    filename, e.g. `suite-couch-front.png`; collisions get `-2`, `-3`).
-- **Motion tool** (per image) — the camera-move presets (dolly, orbit, zoom)
-  produce scratch video clips under `images/motion/<image>/…`; a scrubber
-  extracts any frame back into the library as a new image. This replaces the
-  versions/candidates machinery with a single, obvious loop:
+- **Thumbnail gallery first.** Every image in `images/` is a clickable
+  thumbnail with its caption; clicking selects it as the *working image*
+  (highlighted), shown in a large preview below. All pickers in the Studio
+  — source selection, identity references, start-frame assignment — are this
+  same visual thumbnail gallery, never a text dropdown, because finding an
+  image is a visual task. A caption search/filter field sits above the
+  gallery for larger libraries.
+- **Create image panel** — operates on the working image:
+  - *Mode* — "new from text" (pure text-to-image) or "edit selected" (the
+    working image becomes the source/first input; edit-style request).
+  - *Identity references* — a multi-select thumbnail strip over assets
+    (`@jason`, `@kerk_gun`) and/or library images; click thumbnails to
+    include/exclude.
+  - *Prompt* with the assistant menu (§7.2), model and aspect selectors
+    (defaults from Settings, §6.6).
+  - Result lands in the gallery immediately (unique human-readable filename,
+    e.g. `suite-couch-front.png`; collisions get `-2`, `-3`) and becomes the
+    working image.
+- **Motion tool** (per working image) — the camera-move presets (dolly,
+  orbit, zoom) produce scratch video clips under `images/motion/<image>/…`;
+  a scrubber extracts any frame back into the gallery as a new image. This
+  replaces the versions/candidates machinery with a single, obvious loop:
   *image → motion → frame → image*.
-- **Edit / Use as start frame** — jump back into the Create panel with the
-  image pre-selected as source, or assign it to a shot's start frame.
-- **Add image** — upload existing artwork into the library.
+- **Use as start frame / Delete** — assign the working image to a shot's
+  start frame (thumbnail picker over shots), or delete it after a
+  non-blocking "used by shot-02, shot-05" warning.
+- **Add image** — upload existing artwork into the gallery.
 
 ### 6.4 Assets — `assets.html` (new)
 
@@ -305,14 +319,41 @@ from text" action (§7.1). Menu bar per §5.
 
 ### 6.5 BOM — `bom.html` (unchanged)
 
+### 6.6 Settings — `settings.html` (new)
+
+```
++--------------------------------------------------------------+
+| SETTINGS                                                      |
++--------------------------------------------------------------+
+| MODEL DEFAULTS                                                |
+|  images     [openai/gpt-image-2        ] (text or preset [v]) |
+|  video      [minimax/hailuo-3          ]                      |
+|  assistant  [z-ai/glm-5.3-flash        ]                      |
++--------------------------------------------------------------+
+| These defaults pre-fill the model selectors on the Image      |
+| Library, Assets, and Shot pages, and are used by the CLI when |
+| the project does not override them. Per-call overrides remain |
+| available everywhere; nothing here can change past renders.   |
++--------------------------------------------------------------+
+```
+
+- **Model defaults** for image generation, video generation, and the
+  assistant, stored in `project.models` (§8) so they live with the project.
+  Free-text slugs with a preset dropdown of known-good OpenRouter models.
+- The OpenRouter API key stays in the environment (`OPENROUTER_API_KEY`) —
+  never stored in the storyboard or shown in the UI.
+- Later additions (voice provider defaults, style card, scratch-clip
+  retention) have a home here.
+
 ---
 
 ## 7. Skills
 
 A *skill* is an AI-assisted workflow exposed in the UI (and, where useful, as
 a CLI flag). All skills run through one helper, `studio_assist.py`, which
-calls an OpenRouter chat model (default: a cheap, fast model; configurable
-per project via `project.models.assist`) and returns plain-text suggestions.
+calls an OpenRouter chat model — default `z-ai/glm-5.3-flash`, configurable
+on the Settings page and per project via `project.models.assist` — and
+returns plain-text suggestions.
 
 ### 7.1 Storyboard from text
 
@@ -356,8 +397,9 @@ Additive; a migrator converts v1 projects in place (with a backup copy).
 "project": {
   "title": "...", "logline": "...",
   "story": "optional prose the storyboard was drafted from",
-  "models": { "image": "…", "video": "minimax/hailuo-3",
-               "assist": "openai/gpt-5-mini" },
+  "models": { "image": "openai/gpt-image-2",
+               "video": "minimax/hailuo-3",
+               "assist": "z-ai/glm-5.3-flash" },
   "assets": {
     "jason": {
       "kind": "character",
@@ -406,9 +448,11 @@ Each phase ships a usable studio; no big-bang cutover.
    out of `run_storyboard.py` into `studio/pages/`, and server actions into
    `studio_actions/`. Existing tests keep passing; this only enables the
    rest.
-2. **Phase 1 — Image Library.** New `images.html` with the Create-image
-   panel (source + identity refs + prompt + reword), library grid, motion
-   tool, frame extraction, uploads. Human-readable filenames. The old
+2. **Phase 1 — Image Library + Settings.** New `images.html` built around
+   the visual thumbnail gallery (working-image selection, thumbnail-based
+   identity-reference picking), the Create-image panel (prompt + reword),
+   motion tool, frame extraction, uploads, and human-readable filenames.
+   New `settings.html` with the model defaults (`project.models`). The old
    Reference Library page stays read-only behind the menu until Phase 4.
 3. **Phase 2 — Assets.** Asset model v2 (`kind`, `images`, `voice`),
    `assets.html` with asset detail, voice binding/test, asset image
@@ -433,8 +477,8 @@ Each phase ships a usable studio; no big-bang cutover.
    tracked in `project.assets[].images`.
 2. **Motion clip retention** — camera-move clips are scratch. Keep the last
    N per image, or all, with a per-image "clear scratch" button?
-3. **Assist model default** — cheapest acceptable chat model; needs a cost/
-   quality check against the current OpenRouter lineup.
+3. ~~**Assist model default**~~ — **Resolved:** `z-ai/glm-5.3-flash`,
+   settable on the Settings page (§6.6).
 4. **Reverse frame-pair ergonomics** — should the end frame be pickable from
    the *next* shot's start frame in one click (continuation pairs)? Likely
    yes; small addition to the Production panel.
@@ -448,11 +492,12 @@ Each phase ships a usable studio; no big-bang cutover.
 
 | Today | v2 |
 |---|---|
-| Reference Library + canonical refs + versions + candidates | One Image Library: generate, edit, motion, extract, upload |
+| Reference Library + canonical refs + versions + candidates | One Image Library: visual thumbnail gallery, generate, edit, motion, extract, upload |
 | Reference dependencies and provenance everywhere | Captions and "used by" hints; no sidecars, no hash names |
 | Voices in a separate registry; asset candidates + approval | Characters own their voice; asset images save directly |
 | Shot page with scattered controls | Prev/next navigation, one Production panel, prompt assistant |
 | CLI-only storyboard authoring | Story-to-storyboard skill on the front page |
+| Models hard-coded per feature | Settings page with project-level model defaults |
 
 
 
