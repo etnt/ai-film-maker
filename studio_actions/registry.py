@@ -33,3 +33,12 @@ KNOWN_REFERENCE_ONLY_ACTIONS = frozenset({
     "create-reference-image", "add-reference-image",
     "remove-reference-image",
 })
+
+# v2 Image Library actions (Phase 1); handled by studio_actions/images.py.
+IMAGE_ACTIONS = frozenset({
+    "create-image", "upload-image", "delete-image", "generate-motion",
+    "extract-motion-frame", "clear-motion-scratch",
+})
+
+# Settings actions (Phase 1); handled by studio_actions/settings.py.
+SETTINGS_ACTIONS = frozenset({"update-settings"})
