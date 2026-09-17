@@ -74,17 +74,11 @@ MAX_LOGGED_OUTPUT = 8 * 1024
 MAX_VIDEO_PROMPT_CHARS = 50_000
 MAX_REFERENCE_PROMPT_CHARS = 20_000
 DEFAULT_REFERENCE_IMAGE_MODEL = "openai/gpt-image-2"
-STUDIO_ACTION_FLAGS = {
-    "validate-audio": "--validate-audio",
-    "generate-images": "--images-only",
-    "generate-dialogue": "--voices-only",
-    "render-clips": "--clips-only",
-    "dry-run-clips": "--clips-only",
-    "build-mixes": "--audio-only",
-    "build-finals": "--mix-audio",
-    "generate-sound-candidates": "--generate-sound-candidates",
-    "generate-visual-asset-candidate": "--generate-asset-candidate",
-}
+from studio_actions.registry import (
+    KNOWN_REFERENCE_ONLY_ACTIONS,
+    STUDIO_ACTION_FLAGS,
+)
+
 VIDEO_RENDER_PROFILES = {
     "minimax/hailuo-3": {"resolution": "2K", "durations": range(5, 16)},
     "kwaivgi/kling-v3.0-std": {"resolution": "720p", "durations": range(3, 16)},

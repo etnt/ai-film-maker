@@ -2,7 +2,20 @@
 
 ## Status
 
-Not started. This plan implements `docs/studio-redesign-design.md` and should
+**Phase 0 implemented.** Page builders live in `studio/pages/*`, shared
+helpers in `studio/shared.py`, deck assembly in `studio/render.py`
+(`render_deck`), and the action registry seam in
+`studio_actions/registry.py`; `run_storyboard.py` re-exports everything
+through import shims. Deck output verified byte-identical for the
+`The-Repairman` project and the full test suite (186 tests) passes.
+Deviations from the original Phase 0 scope: the shared client JavaScript
+stays inline in the moved pages (externalizing it into `studio/client/…`
+would change deck output; it is deferred to Phase 1 where the pages are
+rewritten anyway), and the action registry currently carries the action
+constants only — the per-family validate/execute handler split happens
+incrementally in Phases 1-3 as each action family is rewritten.
+
+This plan implements `docs/studio-redesign-design.md` and should
 be read together with it. Phases 0-4 are sequenced so that every phase ends
 with a fully working Studio; no phase requires another to be usable.
 
@@ -335,7 +348,7 @@ BOM) without the legacy code present.
 
 ## Acceptance Criteria
 
-- [ ] Phase 0: full suite green with page/action code moved; no behavior
+- [x] Phase 0: full suite green with page/action code moved; no behavior
       change; deck output equivalent.
 - [ ] Phase 1: `images.html` + `settings.html` shipped; thumbnail gallery
       is the only image picker; `project.images`/`project.models` live;
