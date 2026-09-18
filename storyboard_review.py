@@ -36,6 +36,26 @@ from reference_library import (
     add_reference_image,
     remove_reference,
 )
+from image_library import (
+    ImageLibraryError,
+    decode_image_data as decode_reference_image,
+)
+from studio.shared import (
+    atomic_write_bytes,
+    atomic_write_storyboard,
+    atomic_write_text,
+)
+from studio_actions.images import (
+    IMAGE_ACTIONS, execute_image_action, validate_image_action,
+)
+from studio_actions.assets import (
+    ASSET_ACTIONS, AssetLibraryError, execute_asset_action,
+    validate_asset_action,
+)
+from studio_actions.settings import (
+    SETTINGS_ACTIONS, execute_settings_action, validate_settings_action,
+)
+
 from reference_motion import (
     ReferenceMotionError,
     extract_reference_frame,
@@ -84,34 +104,6 @@ VIDEO_RENDER_PROFILES = {
     "kwaivgi/kling-v3.0-std": {"resolution": "720p", "durations": range(3, 16)},
     "google/veo-3.1-fast": {"resolution": "720p", "durations": (4, 6, 8)},
 }
-
-REFERENCE_IMAGE_DATA_TYPES = {
-    "image/avif": (".avif", lambda value: len(value) >= 12 and value[4:8] == b"ftyp"
-                   and value[8:12] in {b"avif", b"avis"}),
-    "image/gif": (".gif", lambda value: value.startswith((b"GIF87a", b"GIF89a"))),
-    "image/jpeg": (".jpg", lambda value: value.startswith(b"\xff\xd8\xff")),
-    "image/png": (".png", lambda value: value.startswith(b"\x89PNG\r\n\x1a\n")),
-    "image/webp": (".webp", lambda value: len(value) >= 12
-                    and value.startswith(b"RIFF") and value[8:12] == b"WEBP"),
-}
-
-
-def decode_reference_image(value: object) -> tuple[bytes, str]:
-    if not isinstance(value, str):
-        raise ReviewRequestError("reference image data must be a string")
-    match = re.fullmatch(r"data:([^;,]+);base64,([A-Za-z0-9+/=]+)", value)
-    if match is None or match.group(1) not in REFERENCE_IMAGE_DATA_TYPES:
-        raise ReviewRequestError("reference image must be PNG, JPEG, WebP, GIF, or AVIF")
-    try:
-        image_bytes = base64.b64decode(match.group(2), validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise ReviewRequestError("reference image data is invalid") from exc
-    if not image_bytes or len(image_bytes) > MAX_REFERENCE_IMAGE_BYTES:
-        raise ReviewRequestError("reference image must be between 1 byte and 16 MB")
-    suffix, signature_matches = REFERENCE_IMAGE_DATA_TYPES[match.group(1)]
-    if not signature_matches(image_bytes):
-        raise ReviewRequestError("reference image data does not match its media type")
-    return image_bytes, suffix
 
 
 def reference_image_allowlist(storyboard: Mapping[str, Any], base: Path,
@@ -413,48 +405,6 @@ def apply_review_patch(storyboard: Mapping[str, Any], shot_id: str,
     return updated
 
 
-def atomic_write_storyboard(path: Path, storyboard: Mapping[str, Any]) -> None:
-    temporary = path.with_name(path.name + ".part")
-    try:
-        with temporary.open("w", encoding="utf-8") as stream:
-            json.dump(storyboard, stream, indent=2, ensure_ascii=False)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
-def atomic_write_text(path: Path, value: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".part")
-    try:
-        with temporary.open("w", encoding="utf-8") as stream:
-            stream.write(value)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
-def atomic_write_bytes(path: Path, value: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".part")
-    try:
-        with temporary.open("wb") as stream:
-            stream.write(value)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -723,7 +673,17 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                      end_image: str | None = None,
                      video_prompt: str | None = None,
                      image_prompt: str | None = None,
-                     reference_images: object = None) -> dict[str, Any]:
+                     reference_images: object = None,
+                     image_id: str | None = None,
+                     caption: str | None = None,
+                     image_data: str | None = None,
+                     model: str | None = None,
+                     settings: object = None,
+                     kind: str | None = None,
+                     description: str | None = None,
+                     file: str | None = None,
+                     voice_audio_data: str | None = None,
+                     voice_text: str | None = None) -> dict[str, Any]:
         flag = STUDIO_ACTION_FLAGS.get(action)
         if flag is None and action not in {
             "approve-sound-candidate", "approve-visual-asset-candidate",
@@ -732,7 +692,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             "use-previous-final-frame", "generate-reference-motion",
             "generate-reference-version",
             "save-reference-frame", "create-reference-image",
-            "add-reference-image", "remove-reference-image"}:
+            "add-reference-image", "remove-reference-image",
+            *IMAGE_ACTIONS, *SETTINGS_ACTIONS, *ASSET_ACTIONS}:
             raise ReviewRequestError(f"unknown studio action: {action}")
         if video_model is not None:
             if action not in {"render-clips", "dry-run-clips"}:
@@ -758,6 +719,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
         visual_approval: tuple[str, str, str, Path, str] | None = None
         visual_update: dict | None = None
         reference_motion: dict[str, Any] | None = None
+        action_plan: dict[str, Any] | None = None
         reference_update: dict[str, Any] | None = None
         video_prompt_update: tuple[Path, str] | None = None
         video_start_image_update: str | None = None
@@ -1112,14 +1074,44 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                         "reviewer must be one non-empty line of at most 100 characters"
                     )
                 approval = (candidate, request.target_file, start, end, reviewer.strip())
+        elif action in IMAGE_ACTIONS:
+            try:
+                action_plan = validate_image_action(
+                    self, action, image_id=image_id,
+                    image_prompt=image_prompt, source_image=source_image,
+                    reference_images=reference_images,
+                    aspect_ratio=aspect_ratio, model=model, caption=caption,
+                    image_data=image_data, motion_file=motion_file,
+                    frame_timestamp=frame_timestamp)
+            except (ImageLibraryError, OSError) as exc:
+                raise ReviewRequestError(str(exc)) from exc
+        elif action in SETTINGS_ACTIONS:
+            try:
+                action_plan = validate_settings_action(
+                    self, action, settings=settings)
+            except ValueError as exc:
+                raise ReviewRequestError(str(exc)) from exc
+        elif action in ASSET_ACTIONS:
+            try:
+                action_plan = validate_asset_action(
+                    self, action, asset_id=asset_id, kind=kind,
+                    description=description, file=file,
+                    image_prompt=image_prompt, aspect_ratio=aspect_ratio,
+                    model=model, caption=caption, image_data=image_data,
+                    voice_audio_data=voice_audio_data,
+                    voice_text=voice_text)
+            except (AssetLibraryError, OSError) as exc:
+                raise ReviewRequestError(str(exc)) from exc
         elif any(value is not None for value in (
             sound_id, asset_id, reference_id, candidate_file,
             trim_start, trim_end, reviewer, asset_patch,
             source_image, motion_prompt, motion_file,
             reference_prompt, reference_image_data, aspect_ratio, video_prompt,
-            image_prompt, reference_images)):
+            image_prompt, reference_images,
+            image_id, caption, image_data, model, settings,
+            kind, description, voice_audio_data, voice_text)):
             raise ReviewRequestError(
-                "sound candidate fields require a sound candidate action"
+                "action fields require a matching action"
             )
         with self.action_lock:
             if self.action_job and self.action_job.get("status") == "running":
@@ -1161,6 +1153,17 @@ class StoryboardReviewServer(ThreadingHTTPServer):
             ),
             "image_prompt": image_prompt,
             "reference_images": reference_images,
+            "image_id": image_id,
+            "caption": caption,
+            "model": model,
+            "settings": settings,
+            "kind": kind,
+            "description": description,
+            "voice_audio_data": (
+                f"[{len(voice_audio_data)} characters]"
+                if voice_audio_data is not None else None
+            ),
+            "voice_text": voice_text,
         }
         self.log_operation(
             "started", job["id"], action, "running", parameters=parameters,
@@ -1172,7 +1175,7 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                 video_model, video_input_mode, asset_id, reference_id, visual_approval,
                 visual_update, frame_timestamp, reference_motion,
                 reference_update, video_prompt_update, video_start_image_update,
-                video_end_image_update,
+                video_end_image_update, action_plan,
             ),
             daemon=True,
         ).start()
@@ -1191,7 +1194,35 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     reference_update: dict[str, Any] | None,
                     video_prompt_update: tuple[Path, str] | None,
                     video_start_image_update: str | None,
-                    video_end_image_update: str | None) -> None:
+                    video_end_image_update: str | None,
+                    action_plan: dict[str, Any] | None = None) -> None:
+        if action in IMAGE_ACTIONS or action in SETTINGS_ACTIONS \
+                or action in ASSET_ACTIONS:
+            assert action_plan is not None
+            try:
+                if action in IMAGE_ACTIONS:
+                    status, output = execute_image_action(
+                        self, job_id, action, action_plan)
+                elif action in ASSET_ACTIONS:
+                    status, output = execute_asset_action(
+                        self, job_id, action, action_plan)
+                else:
+                    status, output = execute_settings_action(
+                        self, job_id, action, action_plan)
+                if status == "succeeded":
+                    with self.render_lock:
+                        storyboard = json.loads(
+                            self.storyboard_path.read_text(encoding="utf-8")
+                        )
+                        self.render_deck(
+                            storyboard, self.base, self.deck_dir,
+                            self.selected, review_token=self.review_token,
+                        )
+            except Exception as exc:
+                output = str(exc)
+                status = "failed"
+            self.finish_action(job_id, action, status, output)
+            return
         if action == "update-video-prompt":
             assert shot_id is not None and video_prompt_update is not None
             try:
@@ -1609,7 +1640,10 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                             "motion_prompt", "motion_file", "reference_prompt",
                             "reference_image_data", "aspect_ratio",
                             "start_image", "end_image",
-                            "video_prompt", "image_prompt", "reference_images"
+                            "video_prompt", "image_prompt", "reference_images",
+                            "image_id", "caption", "image_data", "model",
+                            "settings", "kind", "description",
+                            "voice_audio_data", "voice_text"
                         } \
                         or not isinstance(payload["action"], str) \
                         or ("shot_id" in payload
@@ -1651,7 +1685,25 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                         or ("image_prompt" in payload
                             and not isinstance(payload["image_prompt"], str)) \
                         or ("reference_images" in payload
-                            and not isinstance(payload["reference_images"], list)):
+                            and not isinstance(payload["reference_images"], list)) \
+                        or ("image_id" in payload
+                            and not isinstance(payload["image_id"], str)) \
+                        or ("caption" in payload
+                            and not isinstance(payload["caption"], str)) \
+                        or ("image_data" in payload
+                            and not isinstance(payload["image_data"], str)) \
+                        or ("model" in payload
+                            and not isinstance(payload["model"], str)) \
+                        or ("settings" in payload
+                            and not isinstance(payload["settings"], dict)) \
+                        or ("kind" in payload
+                            and not isinstance(payload["kind"], str)) \
+                        or ("description" in payload
+                            and not isinstance(payload["description"], str)) \
+                        or ("voice_audio_data" in payload
+                            and not isinstance(payload["voice_audio_data"], str)) \
+                        or ("voice_text" in payload
+                            and not isinstance(payload["voice_text"], str)):
                     raise ReviewRequestError(
                         "request must contain a string action and optional "
                         "shot_id and sound_id"
@@ -1681,6 +1733,15 @@ class ReviewRequestHandler(SimpleHTTPRequestHandler):
                     video_prompt=payload.get("video_prompt"),
                     image_prompt=payload.get("image_prompt"),
                     reference_images=payload.get("reference_images"),
+                    image_id=payload.get("image_id"),
+                    caption=payload.get("caption"),
+                    image_data=payload.get("image_data"),
+                    model=payload.get("model"),
+                    settings=payload.get("settings"),
+                    kind=payload.get("kind"),
+                    description=payload.get("description"),
+                    voice_audio_data=payload.get("voice_audio_data"),
+                    voice_text=payload.get("voice_text"),
                 )
                 self._json(HTTPStatus.ACCEPTED, job)
             except (ReviewRequestError, json.JSONDecodeError) as exc:

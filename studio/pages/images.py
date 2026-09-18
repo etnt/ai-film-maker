@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 from pathlib import Path
 
 from reference_library import REFERENCE_ASPECT_RATIOS
@@ -36,6 +37,8 @@ def create_images_page(storyboard: dict, base: Path, deck_dir: Path,
         for shot in shots
     )
 
+    assets = project.get("assets", {}) \
+        if isinstance(project.get("assets"), dict) else {}
     thumbs: list[str] = []
     identity_strip: list[str] = []
     details: list[str] = []
@@ -66,13 +69,29 @@ def create_images_page(storyboard: dict, base: Path, deck_dir: Path,
             details.append(_image_detail(
                 image_id, entry, path, deck_dir, project_dir,
                 shot_options, usage))
+    for asset_id, asset in sorted(assets.items()):
+        if not isinstance(asset, dict):
+            continue
+        asset_images = [value for value in asset.get("images", [])
+                        if isinstance(value, str)]
+        if not asset_images:
+            continue
+        asset_path = base / asset_images[0]
+        if not asset_path.is_file():
+            continue
+        identity_strip.append(
+            f'<figure class="ref-thumb asset-ref" data-value="@{html.escape(str(asset_id), quote=True)}" '
+            f'title="Asset: {html.escape(str(asset_id))}">'
+            f'<img src="{deck_asset_url(asset_path, deck_dir)}" alt="{html.escape(str(asset_id))}" loading="lazy">'
+            f'<figcaption>@{html.escape(str(asset_id))}</figcaption></figure>'
+        )
 
     gallery_html = "".join(thumbs) or '<p class="empty">No images yet.</p>'
     identity_html = "".join(identity_strip)
     details_html = "".join(details)
-    controls, script = _controls_and_script(review_token)
-    page = _page(title, gallery_html, identity_html, details_html,
-                 aspect_options, shot_options, default_model, controls, script)
+    controls, script = _controls_and_script(
+        review_token, identity_html, aspect_options, default_model)
+    page = _page(title, gallery_html, details_html, controls, script)
     output = deck_dir / "images.html"
     output.write_text(page, encoding="utf-8")
     return output
@@ -81,6 +100,7 @@ def create_images_page(storyboard: dict, base: Path, deck_dir: Path,
 def _image_detail(image_id: str, entry: dict, path: Path, deck_dir: Path,
                   project_dir: Path, shot_options: str, usage: str) -> str:
     safe_id = html.escape(image_id, quote=True)
+    usage_attr = html.escape(usage, quote=True)
     preset_options = "".join(
         f'<option value="{html.escape(preset_id, quote=True)}" '
         f'data-prompt="{html.escape(prompt, quote=True)}">{html.escape(label)}</option>'
@@ -214,7 +234,203 @@ def _page(title: str, gallery_html: str, details_html: str,
             .replace("@@DETAILS@@", details_html)
             .replace("@@SCRIPT@@", script))
 
-<!-- PART5 -->
+
+_SCRIPT_TEMPLATE = (
+"""
+const studioToken = __TOKEN__;
+const actionPanel = document.querySelector('.action-panel');
+const actionStatus = document.querySelector('#action-status');
+const actionOutput = document.querySelector('#action-output');
+
+function setBusy(value) {
+    document.querySelectorAll('.action-button').forEach(button => {
+        button.disabled = value;
+    });
+}
+function presentJob(job) {
+    actionPanel.classList.toggle('failed', job.status === 'failed');
+    if (job.status === 'idle') { actionStatus.textContent = 'Ready.'; return; }
+    const label = (job.action || 'Studio action').replaceAll('-', ' ');
+    actionStatus.textContent = job.status === 'running' ? label + ' is running...' :
+        job.status === 'succeeded' ? label + ' completed.' : label + ' failed.';
+    if (job.output) { actionOutput.textContent = job.output; actionOutput.hidden = false; }
+}
+async function fetchJobStatus() {
+    const response = await fetch('/api/actions/current',
+        {headers: {'X-Review-Token': studioToken}});
+    const job = await response.json();
+    if (!response.ok) throw new Error(job.error || 'HTTP ' + response.status);
+    presentJob(job);
+    if (job.status === 'running') {
+        setTimeout(fetchJobStatus, 1000);
+    } else if (job.status === 'succeeded') {
+        location.reload();
+    }
+}
+async function submitAction(payload, runningLabel) {
+    setBusy(true);
+    actionStatus.textContent = runningLabel;
+    actionOutput.hidden = true;
+    try {
+        const response = await fetch('/api/actions', {method: 'POST',
+            headers: {'Content-Type': 'application/json', 'X-Review-Token': studioToken},
+            body: JSON.stringify(payload)});
+        const job = await response.json();
+        if (!response.ok) throw new Error(job.error || 'Action failed');
+        presentJob(job);
+        setTimeout(fetchJobStatus, 600);
+    } catch (error) {
+        actionPanel.classList.add('failed');
+        actionStatus.textContent = 'Could not start Studio action.';
+        actionOutput.textContent = error.message;
+        actionOutput.hidden = false;
+        setBusy(false);
+    }
+}
+
+// --- gallery selection ---
+const thumbs = [...document.querySelectorAll('.lib-thumb')];
+let workingId = null;
+function selectThumb(thumb) {
+    thumbs.forEach(item => item.classList.toggle('selected', item === thumb));
+    workingId = thumb ? thumb.dataset.imageId : null;
+    document.querySelectorAll('.image-detail').forEach(detail => {
+        detail.hidden = detail.dataset.detailFor !== workingId;
+    });
+    const url = new URL(window.location.href);
+    if (workingId) url.searchParams.set('image', workingId);
+    else url.searchParams.delete('image');
+    window.history.replaceState(null, '', url);
+}
+thumbs.forEach(thumb => thumb.addEventListener('click', () => selectThumb(thumb)));
+const requested = new URLSearchParams(window.location.search).get('image');
+selectThumb(thumbs.find(thumb => thumb.dataset.imageId === requested) || thumbs[0] || null);
+document.querySelector('#gallery-filter').addEventListener('input', event => {
+    const needle = event.target.value.toLowerCase();
+    thumbs.forEach(thumb => {
+        const match = thumb.textContent.toLowerCase().includes(needle);
+        thumb.style.display = match ? '' : 'none';
+    });
+});
+
+// --- motion preset -> prompt fill, scrubbers ---
+document.querySelectorAll('.image-detail').forEach(detail => {
+    const preset = detail.querySelector('.motion-preset');
+    const prompt = detail.querySelector('.motion-prompt');
+    preset.addEventListener('change', () => {
+        prompt.value = preset.selectedOptions[0].dataset.prompt;
+    });
+    detail.querySelectorAll('.motion-clip').forEach(clip => {
+        const video = clip.querySelector('video');
+        const slider = clip.querySelector('input[type=range]');
+        const output = clip.querySelector('output');
+        const showTime = () => { output.value = Number(slider.value).toFixed(3) + ' s'; };
+        video.addEventListener('loadedmetadata', () => {
+            const last = Math.max(0, video.duration - (1 / 24));
+            slider.max = last.toFixed(6);
+            slider.value = last.toFixed(6);
+            video.currentTime = last;
+            showTime();
+        });
+        slider.addEventListener('input', () => {
+            video.pause();
+            video.currentTime = Number(slider.value);
+            showTime();
+        });
+    });
+});
+"""
++
+"""
+// --- generic action buttons ---
+document.querySelectorAll('.action-button').forEach(button => {
+    button.addEventListener('click', () => {
+        if (button.dataset.confirm === 'true') {
+            const usage = button.dataset.usage;
+            const extra = usage && button.dataset.action === 'delete-image' &&
+                !usage.startsWith('unused') ? ' It is ' + usage + '.' : '';
+            if (!confirm(button.textContent + '.' + extra + ' Continue?')) return;
+        }
+        const payload = {action: button.dataset.action,
+            image_id: button.dataset.imageId};
+        if (button.dataset.action === 'generate-motion') {
+            const detail = button.closest('.image-detail');
+            payload.motion_prompt = detail.querySelector('.motion-prompt').value;
+        }
+        if (button.dataset.action === 'extract-motion-frame') {
+            const clip = button.closest('.motion-clip');
+            payload.motion_file = button.dataset.motionFile;
+            payload.frame_timestamp = Number(clip.querySelector('input[type=range]').value);
+        }
+        if (button.dataset.action === 'update-video-start-image') {
+            const detail = button.closest('.image-detail');
+            payload.shot_id = detail.querySelector('.start-frame-shot').value;
+            payload.start_image = button.dataset.file;
+        }
+        submitAction(payload, button.textContent + '...');
+    });
+});
+
+// --- create form ---
+const createForm = document.querySelector('#create-form');
+createForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!confirm('Generate one paid image? Continue?')) return;
+    const mode = createForm.elements.create_mode.value;
+    const refs = [...document.querySelectorAll('.ref-thumb.selected')]
+        .map(thumb => thumb.dataset.value);
+    const working = thumbs.find(thumb => thumb.classList.contains('selected'));
+    const payload = {action: 'create-image',
+        image_prompt: createForm.elements.image_prompt.value,
+        aspect_ratio: createForm.elements.aspect_ratio.value,
+        model: createForm.elements.model.value.trim() || undefined,
+        reference_images: refs.length ? refs : undefined};
+    const explicitId = createForm.elements.image_id.value.trim();
+    if (explicitId) payload.image_id = explicitId;
+    if (mode === 'edit') {
+        if (!working) { alert('Select an image in the gallery first.'); return; }
+        payload.source_image = working.dataset.file;
+    }
+    submitAction(payload, 'Generating image...');
+});
+
+// --- upload form ---
+const uploadForm = document.querySelector('#upload-form');
+uploadForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const file = uploadForm.elements.image_file.files[0];
+    if (!file) return;
+    const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.addEventListener('load', () => resolve(reader.result));
+        reader.addEventListener('error', () => reject(new Error('Could not read the file.')));
+        reader.readAsDataURL(file);
+    });
+    try {
+        document.querySelector('#upload-status').textContent = 'Adding image...';
+        await submitAction({action: 'upload-image',
+            image_id: uploadForm.elements.image_id.value.trim(),
+            caption: uploadForm.elements.caption.value,
+            aspect_ratio: uploadForm.elements.aspect_ratio.value,
+            image_data: data}, 'Adding image...');
+    } catch (error) {
+        document.querySelector('#upload-status').textContent = error.message;
+        setBusy(false);
+    }
+});
+"""
+
+
+)
+
+
+def _script(review_token: str | None) -> str:
+    if review_token is None:
+        return ""
+    return ("<script>\n"
+            + _SCRIPT_TEMPLATE.replace("__TOKEN__", json.dumps(review_token))
+            + "\n</script>")
+
 
 
 

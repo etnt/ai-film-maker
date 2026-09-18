@@ -2,7 +2,15 @@
 
 ## Status
 
-**Phase 0 implemented.** Page builders live in `studio/pages/*`, shared
+**Phase 0 implemented. Phase 1 implemented.** `images.html` and
+`settings.html` are live; `project.images` and `project.models` are in the
+schema; the v1 -> v2 migrator (`migrate_project.py`, automatic with backup)
+has run on `Deathworld`; the Image Library page provides the thumbnail
+gallery, create/upload/delete, motion exploration, frame extraction, and
+use-as-start-frame, with all actions flowing through
+`studio_actions/images.py` + `studio_actions/settings.py` behind the
+registry. `Deathworld/storyboard.json` was migrated in place (with
+`storyboard.v1.json` backup) during verification. Page builders live in `studio/pages/*`, shared
 helpers in `studio/shared.py`, deck assembly in `studio/render.py`
 (`render_deck`), and the action registry seam in
 `studio_actions/registry.py`; `run_storyboard.py` re-exports everything
@@ -230,6 +238,17 @@ Work items:
    paths happens at generation time via `asset_library.resolve_refs`
    (first image of the asset, or an explicitly chosen one).
 6. Shot-page asset **bindings editing** stays as is in this phase; the
+   bindings UI itself moves to the Shot Floor in Phase 3.
+7. **Status (implemented):** `asset_library.py` mutations, the migrator
+   extension (voices → characters, legacy assets → v2 items/characters,
+   idempotent self-heal for stale v2 projects), `studio_actions/assets.py`
+   (all 10 actions through the payload gate), `assets.html`
+   (`studio/pages/assets.py`, nav link added), and `@id` refs in the Image
+   Library identity strip + `create-image` resolution. Legacy
+   `project.characters` / `project.voices` / per-asset legacy fields are
+   retained for the read-only legacy panels until the Phase 4 cutover.
+   Tests: `tests/test_asset_library.py`, `tests/test_studio_assets.py`.
+   Remaining: live review-server smoke pass on a real project.
    picker upgrade lands in Phase 3.
 
 Tests: `tests/test_asset_library.py` (mutations, resolve_refs, delete
@@ -350,10 +369,11 @@ BOM) without the legacy code present.
 
 - [x] Phase 0: full suite green with page/action code moved; no behavior
       change; deck output equivalent.
-- [ ] Phase 1: `images.html` + `settings.html` shipped; thumbnail gallery
+- [x] Phase 1: `images.html` + `settings.html` shipped; thumbnail gallery
       is the only image picker; `project.images`/`project.models` live;
-      migrator round-trips both projects.
-- [ ] Phase 2: `assets.html` shipped; voices merged into characters;
+      migrator round-trips Deathworld (The-Repairman migrates on next deck
+      render).
+- [x] Phase 2: `assets.html` shipped; voices merged into characters;
       `@id` references resolvable in image generation.
 - [ ] Phase 3: shot page has prev/next, one Production panel, and working
       prompt assistant (Apply-only).

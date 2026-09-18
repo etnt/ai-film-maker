@@ -28,7 +28,7 @@ def motion_directory(project_dir: Path, image_id: str) -> Path:
 
 
 def _id(image_id: str) -> str:
-    if not isinstance(image_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", image_id):
+    if not isinstance(image_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", image_id):
         raise MotionError("image id is invalid")
     return image_id
 

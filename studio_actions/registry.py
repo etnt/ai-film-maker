@@ -42,3 +42,10 @@ IMAGE_ACTIONS = frozenset({
 
 # Settings actions (Phase 1); handled by studio_actions/settings.py.
 SETTINGS_ACTIONS = frozenset({"update-settings"})
+
+# Asset actions (Phase 2); handled by studio_actions/assets.py.
+ASSET_ACTIONS = frozenset({
+    "create-asset", "update-asset", "delete-asset", "attach-image",
+    "detach-image", "generate-asset-image", "upload-asset-image",
+    "bind-voice", "unbind-voice", "test-voice",
+})

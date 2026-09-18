@@ -36,7 +36,7 @@ def _require_image(storyboard: dict, image_id: object) -> tuple[str, dict]:
     return image_id, entry
 
 
-def validate_action(server, action: str, *, image_id=None,
+def validate_image_action(server, action: str, *, image_id=None,
                     image_prompt=None, source_image=None,
                     reference_images=None, aspect_ratio=None, model=None,
                     caption=None, image_data=None, motion_file=None,
@@ -93,13 +93,18 @@ def _validate_create(server, storyboard: dict, project_dir: Path, *,
         if not isinstance(source_image, str) or source_image not in allowlist:
             raise ImageLibraryError("source image is not registered")
         source = allowlist[source_image]
+    from asset_library import resolve_refs
     references: list[Path] = []
     if reference_images is not None:
         if not isinstance(reference_images, list) or not all(
                 isinstance(item, str) for item in reference_images):
             raise ImageLibraryError(
                 "reference_images must be a list of image paths")
-        for item in reference_images:
+        resolved, missing = resolve_refs(storyboard, reference_images)
+        if missing:
+            raise ImageLibraryError(
+                "asset has no images to reference: " + ", ".join(missing))
+        for item in resolved:
             path = allowlist.get(item)
             if path is None:
                 raise ImageLibraryError(f"image is not registered: {item}")
@@ -188,13 +193,19 @@ def _validate_extract(server, storyboard: dict, project_dir: Path, *,
 
 
 
-def execute_action(server, job_id: str, action: str, plan: dict) -> tuple[str, str]:
+
+
+
+
+def execute_image_action(server, job_id: str, action: str, plan: dict) -> tuple[str, str]:
+    """Run the validated plan; records library entries where appropriate."""
+    import os
     from image_library import add_entry, delete_entry
-    from studio.shared import atomic_write_storyboard
+    from studio.shared import atomic_write_bytes, atomic_write_storyboard
 
     kind = plan["kind"]
     if kind == "subprocess":
-        environment = dict(__import__("os").environ)
+        environment = dict(os.environ)
         if server.api_key:
             environment["OPENROUTER_API_KEY"] = server.api_key
         returncode, output = server.run_action_command(
@@ -204,7 +215,6 @@ def execute_action(server, job_id: str, action: str, plan: dict) -> tuple[str, s
         noun = "Image" if action == "create-image" else "Motion clip"
         output = f"{noun} saved: {plan['output']}\n{output}"
     elif kind == "write":
-        from studio.shared import atomic_write_bytes
         atomic_write_bytes(plan["output"], plan["image_bytes"])
         output = f"Image added: {plan['output']}"
     elif kind == "delete":
@@ -241,5 +251,3 @@ def execute_action(server, job_id: str, action: str, plan: dict) -> tuple[str, s
     if kind in {"subprocess", "write", "extract", "delete"}:
         atomic_write_storyboard(server.storyboard_path, storyboard)
     return "succeeded", output
-
-
