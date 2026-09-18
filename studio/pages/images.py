@@ -313,6 +313,13 @@ document.querySelector('#gallery-filter').addEventListener('input', event => {
     });
 });
 
+// --- identity reference toggles ---
+document.querySelectorAll('.ref-thumb').forEach(thumb => {
+    thumb.addEventListener('click', () => {
+        thumb.classList.toggle('selected');
+    });
+});
+
 // --- motion preset -> prompt fill, scrubbers ---
 document.querySelectorAll('.image-detail').forEach(detail => {
     const preset = detail.querySelector('.motion-preset');

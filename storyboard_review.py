@@ -1082,7 +1082,8 @@ class StoryboardReviewServer(ThreadingHTTPServer):
                     reference_images=reference_images,
                     aspect_ratio=aspect_ratio, model=model, caption=caption,
                     image_data=image_data, motion_file=motion_file,
-                    frame_timestamp=frame_timestamp)
+                    frame_timestamp=frame_timestamp,
+                    motion_prompt=motion_prompt)
             except (ImageLibraryError, OSError) as exc:
                 raise ReviewRequestError(str(exc)) from exc
         elif action in SETTINGS_ACTIONS:

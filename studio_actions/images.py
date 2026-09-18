@@ -40,7 +40,7 @@ def validate_image_action(server, action: str, *, image_id=None,
                     image_prompt=None, source_image=None,
                     reference_images=None, aspect_ratio=None, model=None,
                     caption=None, image_data=None, motion_file=None,
-                    frame_timestamp=None) -> dict:
+                    frame_timestamp=None, motion_prompt=None) -> dict:
     storyboard = _load(server)
     project_dir = server.storyboard_path.parent
 
@@ -61,7 +61,8 @@ def validate_image_action(server, action: str, *, image_id=None,
         return {"kind": "delete", "image_id": image_id, "file": file_path}
     if action == "generate-motion":
         return _validate_motion(server, storyboard, project_dir,
-                                image_id=image_id, image_prompt=image_prompt)
+                                image_id=image_id,
+                                motion_prompt=motion_prompt)
     if action == "extract-motion-frame":
         return _validate_extract(server, storyboard, project_dir,
                                  image_id=image_id, motion_file=motion_file,
@@ -155,13 +156,13 @@ def _validate_upload(server, storyboard: dict, project_dir: Path, *,
 
 
 def _validate_motion(server, storyboard: dict, project_dir: Path, *,
-                     image_id, image_prompt) -> dict:
+                     image_id, motion_prompt) -> dict:
     if not server.api_key:
         raise ImageLibraryError(
             "motion generation requires an OpenRouter API key")
     image_id, entry = _require_image(storyboard, image_id)
-    if not isinstance(image_prompt, str) or not image_prompt.strip() \
-            or len(image_prompt) > 8_000:
+    if not isinstance(motion_prompt, str) or not motion_prompt.strip() \
+            or len(motion_prompt) > 8_000:
         raise ImageLibraryError(
             "motion prompt must contain 1 to 8000 characters")
     source = (server.base / entry["file"]).resolve()
@@ -172,7 +173,7 @@ def _validate_motion(server, storyboard: dict, project_dir: Path, *,
     command = motion_mod.motion_command(
         python=sys.executable,
         generator=Path(__file__).resolve().parents[1] / "generate_video.py",
-        source=source, prompt=image_prompt, output=output,
+        source=source, prompt=motion_prompt, output=output,
         aspect_ratio=aspect if aspect in ASPECT_RATIOS else "16:9",
     )
     return {"kind": "subprocess", "generator": "generate_video.py",

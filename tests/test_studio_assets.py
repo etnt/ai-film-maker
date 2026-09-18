@@ -12,12 +12,14 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from migrate_project import ensure_migrated
 from studio.pages.assets import create_assets_page
 from studio.pages.images import create_images_page
 from storyboard_review import StoryboardReviewServer
+from studio_actions.images import ImageLibraryError, validate_image_action
 
 
 def _wav_bytes() -> bytes:
@@ -271,6 +273,59 @@ class AssetMigrationTests(unittest.TestCase):
                 json.loads(storyboard_path.read_text(encoding="utf-8")),
                 project)
             self.assertEqual(again["project"]["assets"], assets)
+
+
+class MotionValidationTests(unittest.TestCase):
+    """Regression: generate-motion must receive the client's motion_prompt."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.project = self.base / "Project"
+        self.project.mkdir()
+        image = self.base / "Project" / "images" / "jason.png"
+        image.parent.mkdir(parents=True)
+        image.write_bytes(b"png")
+        self.server = SimpleNamespace(
+            api_key="key", base=self.base,
+            storyboard_path=self.project / "storyboard.json")
+        self.storyboard = {
+            "project": {"images": {"jason": {
+                "file": "Project/images/jason.png",
+                "caption": "Key art", "aspect_ratio": "16:9"}}},
+            "shots": [],
+        }
+        self.server.storyboard_path.write_text(
+            json.dumps(self.storyboard), encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_generate_motion_uses_motion_prompt(self) -> None:
+        plan = validate_image_action(
+            self.server, "generate-motion", image_id="jason",
+            motion_prompt="Orbit left around the subject.")
+        self.assertEqual(plan["kind"], "subprocess")
+        command = plan["command"]
+        prompt = command[command.index("--prompt") + 1]
+        self.assertEqual(prompt, "Orbit left around the subject.")
+
+    def test_generate_motion_rejects_blank_prompt(self) -> None:
+        with self.assertRaises(ImageLibraryError) as raised:
+            validate_image_action(
+                self.server, "generate-motion", image_id="jason",
+                motion_prompt="   ")
+        self.assertIn("motion prompt must contain", str(raised.exception))
+
+    def test_generate_motion_requires_prompt_when_missing(self) -> None:
+        # Regression: the dispatcher used to pass the create-image
+        # image_prompt field (None) instead of motion_prompt, so every
+        # generate-motion action failed regardless of the typed prompt.
+        with self.assertRaises(ImageLibraryError) as raised:
+            validate_image_action(
+                self.server, "generate-motion", image_id="jason",
+                motion_prompt=None)
+        self.assertIn("motion prompt must contain", str(raised.exception))
 
 
 if __name__ == "__main__":
