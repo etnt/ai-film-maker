@@ -42,10 +42,54 @@ def _studio_navigation(active: str) -> str:
         '<div class="studio-nav-links">'
         f'{link("Production Path", "index.html", "production")}'
         f'{link("Shot Floor", "shots.html", "shots")}'
+        f'{link("Images", "images.html", "images")}'
         f'{link("Reference Library", "references.html", "references")}'
         f'{link("BOM", "bom.html", "bom")}'
+        f'{link("Settings", "settings.html", "settings")}'
         '</div></div></nav>'
     )
+
+
+def atomic_write_storyboard(path: Path, storyboard) -> None:
+    temporary = path.with_name(path.name + ".part")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(storyboard, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def atomic_write_text(path: Path, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".part")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def atomic_write_bytes(path: Path, value: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".part")
+    try:
+        with temporary.open("wb") as stream:
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 REFERENCE_MOTION_PRESETS = (
     ("dolly-right", "Dolly right", """Five-second, 2K, 16:9 image-to-video.

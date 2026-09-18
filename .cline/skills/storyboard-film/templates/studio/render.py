@@ -13,14 +13,17 @@ from reference_motion import list_motion_candidates, list_reference_versions
 from storyboard_audio import speech_delivery, speech_speaker
 from studio.pages.bom import create_studio_bom_page
 from studio.pages.front import create_studio_index
+from studio.pages.images import create_images_page
 from studio.pages.panels import (
     _deck_video_references, _deck_visual_assets, deck_audio_section,
     deck_review_script, deck_shot_actions,
 )
 from studio.pages.references import create_reference_library_page
+from studio.pages.settings import create_settings_page
 from studio.shared import (
     _studio_shot_state, deck_asset_url, die, log, read_prompt_file,
 )
+from migrate_project import ensure_migrated
 
 
 def create_deck(storyboard: dict, base: Path, deck_dir: Path,
@@ -28,6 +31,7 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
                 review_token: str | None = None) -> None:
         """Create one navigable HTML page per shot using its start image and
     video prompt, plus a production index. Honors --shots."""
+        storyboard = ensure_migrated(storyboard, deck_dir.parent)
         shots = [shot for shot in storyboard["shots"]
                          if not selected or shot["id"] in selected]
         if not shots:
@@ -45,6 +49,8 @@ def create_deck(storyboard: dict, base: Path, deck_dir: Path,
         create_reference_library_page(
             storyboard, base, deck_dir, review_token)
         create_studio_bom_page(storyboard, base, deck_dir)
+        create_images_page(storyboard, base, deck_dir, review_token)
+        create_settings_page(storyboard, base, deck_dir, review_token)
 
         all_shots = storyboard["shots"]
         previous_by_id = {
